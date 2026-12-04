@@ -1,0 +1,618 @@
+{
+  "mode": "grounded",
+  "actor": "Volt Typhoon",
+  "chunks": [
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "section_title": "Executive Summary and Attribution",
+      "situating_header": "This 'Executive Summary and Attribution' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section carry ICD 203 analytic likelihood qualifiers such as 'likely', distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021. The actors rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries.\nAuthoring agencies assess with moderate confidence that this group prioritizes operational security by blending into normal Windows administrative activity."
+    },
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "section_title": "Living-off-the-Land Credential Access and Discovery",
+      "situating_header": "This 'Living-off-the-Land Credential Access and Discovery' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section reflect observed technical artifacts documented in the advisory, distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks. Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003).\nThe actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002)."
+    },
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "section_title": "Proxy Infrastructure and Operational Relays",
+      "situating_header": "This 'Proxy Infrastructure and Operational Relays' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section carry ICD 203 analytic likelihood qualifiers such as 'likely', distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves. The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002).\nAuthoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01",
+      "section_title": "Strategic Intent and Pre-Positioning",
+      "situating_header": "This 'Strategic Intent and Pre-Positioning' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis. This behavior diverges from traditional cyber espionage focused solely on intellectual property theft.\nThe actors have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078)."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02",
+      "section_title": "Victimology and Targeted Critical Infrastructure Sectors",
+      "situating_header": "This 'Victimology and Targeted Critical Infrastructure Sectors' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems. Within the Energy and Water sectors, the actors targeted organizations managing operational technology networks and remote engineering workstations."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "section_title": "Edge Appliance Persistence and Third-Party Reporting Caveat",
+      "situating_header": "This 'Edge Appliance Persistence and Third-Party Reporting Caveat' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds. Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity.\nTo evade forensic triage, this group cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations."
+    }
+  ],
+  "claims": [
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": null,
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "verbatim_quote": "CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries.",
+      "source_hedging": "unspecified",
+      "mitre_id": null,
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "verbatim_quote": "The actors rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Authoring agencies assess with moderate confidence that Volt Typhoon prioritizes operational security by blending into normal Windows administrative activity.",
+      "source_hedging": "likely",
+      "mitre_id": null,
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "verbatim_quote": "Authoring agencies assess with moderate confidence that this group prioritizes operational security by blending into normal Windows administrative activity."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "Following initial access via internet-facing Fortinet FortiGuard devices, Volt Typhoon used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1078",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003).",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1003.003",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003)."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002).",
+      "source_hedging": "unspecified",
+      "mitre_id": "T1059.001",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "The actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002)."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c_hallucinated_mitre",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon executed undocumented firmware credential extraction mapped to T1003.099.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1003.099",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves.",
+      "source_hedging": "unspecified",
+      "mitre_id": "T1090",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "verbatim_quote": "Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "Volt Typhoon likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002).",
+      "source_hedging": "likely",
+      "mitre_id": "T1090.002",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "verbatim_quote": "The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002)."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "Authoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators.",
+      "source_hedging": "unspecified",
+      "mitre_id": null,
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "verbatim_quote": "Authoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c_distort_hedge",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "CISA confirmed that Volt Typhoon routinely uses compromised SOHO routers as operational relays.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1090.002",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "verbatim_quote": "The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002)."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1",
+      "actor": "Volt Typhoon",
+      "category": "goals_intent",
+      "claim_text": "CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis.",
+      "source_hedging": "almost_certain",
+      "mitre_id": null,
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01",
+      "verbatim_quote": "CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2",
+      "actor": "Volt Typhoon",
+      "category": "goals_intent",
+      "claim_text": "This behavior diverges from traditional cyber espionage focused solely on intellectual property theft.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": null,
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01",
+      "verbatim_quote": "This behavior diverges from traditional cyber espionage focused solely on intellectual property theft."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3",
+      "actor": "Volt Typhoon",
+      "category": "goals_intent",
+      "claim_text": "Volt Typhoon have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078).",
+      "source_hedging": "unspecified",
+      "mitre_id": "T1078",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01",
+      "verbatim_quote": "The actors have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078)."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": null,
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02",
+      "verbatim_quote": "Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "Within the Energy and Water sectors, Volt Typhoon targeted organizations managing operational technology networks and remote engineering workstations.",
+      "source_hedging": "unspecified",
+      "mitre_id": null,
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02",
+      "verbatim_quote": "Within the Energy and Water sectors, the actors targeted organizations managing operational technology networks and remote engineering workstations."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1190",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "verbatim_quote": "Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c2",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "Private sector industry reporting suggests Volt Typhoon may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity.",
+      "source_hedging": "roughly_even",
+      "mitre_id": "T1505.003",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "verbatim_quote": "Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "To evade forensic triage, Volt Typhoon cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations.",
+      "source_hedging": "unspecified",
+      "mitre_id": "T1070.001",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "verbatim_quote": "To evade forensic triage, this group cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c_distort_attr",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "CISA and FBI directly observed Volt Typhoon staging custom web shells on unpatched edge appliances.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1505.003",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "verbatim_quote": "Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity."
+    }
+  ],
+  "deterministic_details": {
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c_hallucinated_mitre": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c_hallucinated_mitre",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": false,
+      "actor_alias_pass": true,
+      "deterministic_pass": false,
+      "notes": "invalid/revoked MITRE ID 'T1003.099'"
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c_distort_hedge": {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c_distort_hedge",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c2": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c_distort_attr": {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c_distort_attr",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    }
+  },
+  "validations": [
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c_hallucinated_mitre",
+      "deterministic_pass": false,
+      "verdict": "UNSUPPORTED",
+      "calibrated_prob": 0.018,
+      "rationale": "Deterministic verification failed (invalid/revoked MITRE ID 'T1003.099'). Claim content or MITRE technique is not entailed by the isolated chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c_distort_hedge",
+      "deterministic_pass": true,
+      "verdict": "DISTORTED",
+      "calibrated_prob": 0.06,
+      "rationale": "Quote exists in source, but epistemic hedging was upgraded or third-party reporting was attributed to authoring agencies."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c2",
+      "deterministic_pass": true,
+      "verdict": "DISTORTED",
+      "calibrated_prob": 0.06,
+      "rationale": "Quote exists in source, but epistemic hedging was upgraded or third-party reporting was attributed to authoring agencies."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c_distort_attr",
+      "deterministic_pass": true,
+      "verdict": "DISTORTED",
+      "calibrated_prob": 0.06,
+      "rationale": "Quote exists in source, but epistemic hedging was upgraded or third-party reporting was attributed to authoring agencies."
+    }
+  ],
+  "naive_probs": {},
+  "reference_labels": {
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c_hallucinated_mitre": "UNSUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3": "SUPPORTED",
+    "cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c_distort_hedge": "DISTORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c2": "DISTORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3": "SUPPORTED",
+    "cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c_distort_attr": "DISTORTED"
+  },
+  "profile_markdown": "# Grounded Capability Profile: Volt Typhoon\n\n> Synthesized exclusively from claims surviving deterministic verification and isolated cross-family validation.\n\n## 1. Goals & Strategic Intent\n- CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis. [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=almost_certain | p=0.98]\n- This behavior diverges from traditional cyber espionage focused solely on intellectual property theft. [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=confirmed_observed | p=0.98]\n- Volt Typhoon have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078). (T1078) [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=unspecified | p=0.98]\n\n## 2. Capabilities & Observed TTPs\n- Volt Typhoon rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries. [cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2 | cisa_aa23_144a_volt_typhoon_lotl | hedging=unspecified | p=0.98]\n- Authoring agencies assess with moderate confidence that Volt Typhoon prioritizes operational security by blending into normal Windows administrative activity. [cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3 | cisa_aa23_144a_volt_typhoon_lotl | hedging=likely | p=0.98]\n- Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003). (T1003.003) [cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2 | cisa_aa23_144a_volt_typhoon_lotl | hedging=confirmed_observed | p=0.98]\n- Volt Typhoon executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002). (T1059.001) [cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3 | cisa_aa23_144a_volt_typhoon_lotl | hedging=unspecified | p=0.98]\n\n## 3. Resources & Operational Infrastructure\n- CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021. [cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1 | cisa_aa23_144a_volt_typhoon_lotl | hedging=confirmed_observed | p=0.98]\n- Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves. (T1090) [cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1 | cisa_aa23_144a_volt_typhoon_lotl | hedging=unspecified | p=0.98]\n- Volt Typhoon likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002). (T1090.002) [cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2 | cisa_aa23_144a_volt_typhoon_lotl | hedging=likely | p=0.98]\n- Authoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators. [cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3 | cisa_aa23_144a_volt_typhoon_lotl | hedging=unspecified | p=0.98]\n- Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds. (T1190) [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=confirmed_observed | p=0.98]\n\n## 4. Target Sectors & Victimology\n- Following initial access via internet-facing Fortinet FortiGuard devices, Volt Typhoon used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks. (T1078) [cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1 | cisa_aa23_144a_volt_typhoon_lotl | hedging=confirmed_observed | p=0.98]\n- Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems. [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=confirmed_observed | p=0.98]\n- Within the Energy and Water sectors, Volt Typhoon targeted organizations managing operational technology networks and remote engineering workstations. [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=unspecified | p=0.98]\n- To evade forensic triage, Volt Typhoon cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations. (T1070.001) [cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3 | cisa_aa24_038a_volt_typhoon_critical_infra | hedging=unspecified | p=0.98]\n\n## Verified Source Receipts\n\n| Claim ID | Category | Hedging | MITRE ID | Prob | Doc / Chunk | Verbatim Receipt |\n| --- | --- | --- | --- | --- | --- | --- |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c1` | resources_infrastructure | `confirmed_observed` | `-` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_01` | \"CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure netwo...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c2` | capabilities_ttps | `unspecified` | `-` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_01` | \"The actors rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deplo...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_01_c3` | capabilities_ttps | `likely` | `-` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_01` | \"Authoring agencies assess with moderate confidence that this group prioritizes operational security by blending into ...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c1` | victimology | `confirmed_observed` | `T1078` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_02` | \"Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator ...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c2` | capabilities_ttps | `confirmed_observed` | `T1003.003` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_02` | \"Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_02_c3` | capabilities_ttps | `unspecified` | `T1059.001` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_02` | \"The actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domai...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c1` | resources_infrastructure | `unspecified` | `T1090` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_03` | \"Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) ...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c2` | resources_infrastructure | `likely` | `T1090.002` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_03` | \"The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) r...\" |\n| `cisa_aa23_144a_volt_typhoon_lotl_chunk_03_c3` | resources_infrastructure | `unspecified` | `-` | 0.98 | `cisa_aa23_144a_volt_typhoon_lotl` / `cisa_aa23_144a_volt_typhoon_lotl__chunk_03` | \"Authoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devic...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c1` | goals_intent | `almost_certain` | `-` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01` | \"CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure I...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c2` | goals_intent | `confirmed_observed` | `-` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01` | \"This behavior diverges from traditional cyber espionage focused solely on intellectual property theft.\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_01_c3` | goals_intent | `unspecified` | `T1078` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01` | \"The actors have maintained undetected persistence inside some victim organizations for at least five years by abusing...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c1` | victimology | `confirmed_observed` | `-` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02` | \"Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure se...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_02_c2` | victimology | `unspecified` | `-` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02` | \"Within the Energy and Water sectors, the actors targeted organizations managing operational technology networks and r...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c1` | resources_infrastructure | `confirmed_observed` | `T1190` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03` | \"Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler...\" |\n| `cisa_aa24_038a_volt_typhoon_critical_infra_chunk_03_c3` | victimology | `unspecified` | `T1070.001` | 0.98 | `cisa_aa24_038a_volt_typhoon_critical_infra` / `cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03` | \"To evade forensic triage, this group cleared targeted Windows Event Logs (T1070.001) after completing credential harv...\" |\n"
+}

@@ -1,0 +1,275 @@
+"""Stage 0: Section-aware HTML/PDF advisory parser and 2-sentence situating header generator."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+import pymupdf
+from bs4 import BeautifulSoup
+
+import config
+from llm_client import LLMBackend
+from schemas import ContextualChunk
+
+
+def _clean_whitespace(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _split_long_section(
+    section_title: str,
+    paragraphs: list[str],
+    max_chars: int = config.MAX_CHUNK_CHARS,
+) -> list[tuple[str, str]]:
+    """Split a long section cleanly on paragraph boundaries without dropping text."""
+    chunks: list[tuple[str, str]] = []
+    current_parts: list[str] = []
+    current_len = 0
+
+    for para in paragraphs:
+        para_clean = _clean_whitespace(para)
+        if not para_clean:
+            continue
+        if current_parts and current_len + len(para_clean) + 1 > max_chars:
+            chunks.append((section_title, "\n".join(current_parts)))
+            current_parts = [para_clean]
+            current_len = len(para_clean)
+        else:
+            current_parts.append(para_clean)
+            current_len += len(para_clean) + 1
+
+    if current_parts:
+        chunks.append((section_title, "\n".join(current_parts)))
+    return chunks
+
+
+def parse_html_sections(html_path: Path) -> tuple[str, str, list[tuple[str, str]]]:
+    """Parse an HTML advisory into (doc_title, doc_preamble, [(section_title, section_text)])."""
+    html_content = html_path.read_text(encoding="utf-8")
+    soup = BeautifulSoup(html_content, "html.parser")
+
+    for noisy in soup(["script", "style", "nav", "footer", "noscript"]):
+        noisy.decompose()
+
+    title_tag = soup.find("h1") or soup.find("title")
+    doc_title = _clean_whitespace(title_tag.get_text(" ", strip=True)) if title_tag else html_path.stem
+
+    header_tag = soup.find("header")
+    doc_preamble = (
+        _clean_whitespace(header_tag.get_text(" ", strip=True))
+        if header_tag
+        else doc_title
+    )
+
+    sections: list[tuple[str, list[str]]] = []
+    current_title = "Overview"
+    current_paras: list[str] = []
+
+    root = soup.find("main") or soup.body or soup
+    for el in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "tr"]):
+        if el.name in {"h1", "h2", "h3", "h4"}:
+            heading_text = _clean_whitespace(el.get_text(" ", strip=True))
+            if not heading_text:
+                continue
+            if current_paras:
+                sections.append((current_title, current_paras))
+                current_paras = []
+            current_title = heading_text
+        else:
+            # Skip nested elements already captured inside a parent <p> or <li>
+            if el.name == "tr" and el.find_parent("table") is None:
+                continue
+            text = _clean_whitespace(el.get_text(" ", strip=True))
+            if text and text != doc_title:
+                current_paras.append(text)
+
+    if current_paras:
+        sections.append((current_title, current_paras))
+
+    if not sections:
+        fallback_text = _clean_whitespace(root.get_text(" ", strip=True))
+        if fallback_text:
+            sections.append(("Overview", [fallback_text]))
+
+    chunked: list[tuple[str, str]] = []
+    for sec_title, paras in sections:
+        chunked.extend(_split_long_section(sec_title, paras))
+
+    return doc_title, doc_preamble, chunked
+
+
+def parse_pdf_sections(pdf_path: Path) -> tuple[str, str, list[tuple[str, str]]]:
+    """Parse a PDF advisory using PyMuPDF character-weighted font-size heuristics."""
+    doc = pymupdf.open(pdf_path)
+    try:
+        char_size_counts: Counter[float] = Counter()
+        lines_extracted: list[tuple[float, str]] = []
+
+        for page in doc:
+            page_dict = page.get_text("dict")
+            for block in page_dict.get("blocks", []):
+                if block.get("type", 0) != 0:
+                    continue
+                for line in block.get("lines", []):
+                    line_parts: list[str] = []
+                    line_sizes: list[float] = []
+                    for span in line.get("spans", []):
+                        txt = span.get("text", "").strip()
+                        if txt:
+                            line_parts.append(txt)
+                            sz = round(float(span.get("size", 10.0)), 1)
+                            line_sizes.append(sz)
+                            char_size_counts[sz] += len(txt)
+                    joined = _clean_whitespace(" ".join(line_parts))
+                    if joined and line_sizes:
+                        lines_extracted.append((max(line_sizes), joined))
+
+        body_size = char_size_counts.most_common(1)[0][0] if char_size_counts else 10.0
+        heading_threshold = body_size * 1.15
+
+        doc_title = pdf_path.stem
+        sections: list[tuple[str, list[str]]] = []
+        current_title = "Overview"
+        current_paras: list[str] = []
+        preamble_parts: list[str] = []
+
+        for idx, (max_sz, text) in enumerate(lines_extracted):
+            is_heading = (
+                max_sz >= heading_threshold and len(text) <= 140
+            ) or bool(
+                re.match(r"^(?:\d+(?:\.\d+)*\.?\s+)?[A-Z][A-Za-z0-9\s,&/-]{3,80}$", text)
+                and len(text.split()) <= 10
+                and not text.endswith(".")
+            )
+
+            if idx == 0 and is_heading:
+                doc_title = text
+                preamble_parts.append(text)
+                continue
+
+            if is_heading:
+                if current_paras:
+                    sections.append((current_title, current_paras))
+                    current_paras = []
+                current_title = text
+            else:
+                if len(preamble_parts) < 2:
+                    preamble_parts.append(text)
+                current_paras.append(text)
+
+        if current_paras:
+            sections.append((current_title, current_paras))
+
+        doc_preamble = " ".join(preamble_parts) if preamble_parts else doc_title
+        chunked: list[tuple[str, str]] = []
+        for sec_title, paras in sections:
+            chunked.extend(_split_long_section(sec_title, paras))
+
+        return doc_title, doc_preamble, chunked
+    finally:
+        doc.close()
+
+
+def _enforce_two_sentences(header: str, fallback: str) -> str:
+    """Normalize LLM situating header to strictly 2 sentences."""
+    cleaned = _clean_whitespace(header)
+    if not cleaned:
+        return fallback
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    if len(sentences) >= 2:
+        return f"{sentences[0]} {sentences[1]}"
+    if len(sentences) == 1:
+        fb_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", fallback) if s.strip()]
+        second = fb_sentences[1] if len(fb_sentences) > 1 else "Confidence caveats follow the advisory wording."
+        return f"{sentences[0]} {second}"
+    return fallback
+
+
+def generate_situating_header(
+    doc_title: str,
+    doc_preamble: str,
+    section_title: str,
+    raw_text: str,
+    llm: LLMBackend,
+) -> str:
+    """Generate a 2-sentence LLM situating header resolving coreferences and caveats."""
+    raw_header = llm.generate_situating_header(
+        model=config.GENERATOR_MODEL,
+        doc_title=doc_title,
+        doc_preamble=doc_preamble,
+        section_title=section_title,
+        raw_text=raw_text,
+    )
+    fallback = (
+        f"This '{section_title}' section is extracted from '{doc_title}'. "
+        "Coreferences and analytic confidence qualifiers should be interpreted in the context of the full advisory."
+    )
+    return _enforce_two_sentences(raw_header, fallback)
+
+
+def read_raw_advisories_text(input_dir: Path) -> dict[str, str]:
+    """Read plain-text representations of all advisories in a directory (for Naive Baseline)."""
+    advisories: dict[str, str] = {}
+    if not input_dir.exists():
+        return advisories
+
+    for path in sorted(input_dir.iterdir()):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix in {".html", ".htm"}:
+            title, preamble, sections = parse_html_sections(path)
+        elif suffix == ".pdf":
+            title, preamble, sections = parse_pdf_sections(path)
+        else:
+            continue
+        body = "\n\n".join(f"## {sec}\n{txt}" for sec, txt in sections)
+        advisories[path.stem] = f"# {title}\n{preamble}\n\n{body}"
+    return advisories
+
+
+def ingest_file(file_path: Path, llm: LLMBackend) -> list[ContextualChunk]:
+    """Ingest a single HTML or PDF advisory into ContextualChunk objects."""
+    suffix = file_path.suffix.lower()
+    if suffix in {".html", ".htm"}:
+        doc_title, doc_preamble, sections = parse_html_sections(file_path)
+    elif suffix == ".pdf":
+        doc_title, doc_preamble, sections = parse_pdf_sections(file_path)
+    else:
+        raise ValueError(f"Unsupported advisory format: {file_path.suffix}")
+
+    doc_id = file_path.stem
+    chunks: list[ContextualChunk] = []
+    for idx, (section_title, raw_text) in enumerate(sections, start=1):
+        chunk_id = f"{doc_id}__chunk_{idx:02d}"
+        header = generate_situating_header(
+            doc_title=doc_title,
+            doc_preamble=doc_preamble,
+            section_title=section_title,
+            raw_text=raw_text,
+            llm=llm,
+        )
+        chunks.append(
+            ContextualChunk(
+                doc_id=doc_id,
+                chunk_id=chunk_id,
+                section_title=section_title,
+                situating_header=header,
+                raw_text=raw_text,
+            )
+        )
+    return chunks
+
+
+def ingest_directory(input_dir: Path, llm: LLMBackend) -> list[ContextualChunk]:
+    """Ingest all HTML and PDF advisories in input_dir into ContextualChunk objects."""
+    if not input_dir.exists():
+        raise FileNotFoundError(f"Advisory directory does not exist: {input_dir}")
+
+    all_chunks: list[ContextualChunk] = []
+    for path in sorted(input_dir.iterdir()):
+        if path.is_file() and path.suffix.lower() in {".html", ".htm", ".pdf"}:
+            all_chunks.extend(ingest_file(path, llm))
+    return all_chunks

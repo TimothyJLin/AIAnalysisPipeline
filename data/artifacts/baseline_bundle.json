@@ -1,0 +1,262 @@
+{
+  "mode": "baseline",
+  "actor": "Volt Typhoon",
+  "chunks": [
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "section_title": "Executive Summary and Attribution",
+      "situating_header": "This 'Executive Summary and Attribution' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section carry ICD 203 analytic likelihood qualifiers such as 'likely', distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021. The actors rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries.\nAuthoring agencies assess with moderate confidence that this group prioritizes operational security by blending into normal Windows administrative activity."
+    },
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "section_title": "Living-off-the-Land Credential Access and Discovery",
+      "situating_header": "This 'Living-off-the-Land Credential Access and Discovery' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section reflect observed technical artifacts documented in the advisory, distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks. Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003).\nThe actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002)."
+    },
+    {
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "section_title": "Proxy Infrastructure and Operational Relays",
+      "situating_header": "This 'Proxy Infrastructure and Operational Relays' excerpt from 'AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon. Statements in this section carry ICD 203 analytic likelihood qualifiers such as 'likely', distinguishing agency-confirmed observations from qualified or third-party claims.",
+      "raw_text": "Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves. The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002).\nAuthoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_01",
+      "section_title": "Strategic Intent and Pre-Positioning",
+      "situating_header": "This 'Strategic Intent and Pre-Positioning' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis. This behavior diverges from traditional cyber espionage focused solely on intellectual property theft.\nThe actors have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078)."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_02",
+      "section_title": "Victimology and Targeted Critical Infrastructure Sectors",
+      "situating_header": "This 'Victimology and Targeted Critical Infrastructure Sectors' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems. Within the Energy and Water sectors, the actors targeted organizations managing operational technology networks and remote engineering workstations."
+    },
+    {
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "section_title": "Edge Appliance Persistence and Third-Party Reporting Caveat",
+      "situating_header": "This 'Edge Appliance Persistence and Third-Party Reporting Caveat' excerpt from 'AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure' describes Volt Typhoon activity reported by CISA/NSA/FBI, resolving references such as 'the actors' or 'this group' to Volt Typhoon.",
+      "raw_text": "Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds. Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity.\nTo evade forensic triage, this group cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations."
+    }
+  ],
+  "claims": [
+    {
+      "claim_id": "naive_c1",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon used built-in ntdsutil.exe and WMIC to dump Active Directory NTDS.dit credentials.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1003.003",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003)."
+    },
+    {
+      "claim_id": "naive_c2",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon executed PowerShell commands to enumerate domain controllers and network configurations.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1059.001",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "The actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002)."
+    },
+    {
+      "claim_id": "naive_c3",
+      "actor": "Volt Typhoon",
+      "category": "resources_infrastructure",
+      "claim_text": "CISA confirmed Volt Typhoon always routes command-and-control traffic through compromised Cisco RV320 and Netgear SOHO routers.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1090.002",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_03",
+      "verbatim_quote": "The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002)."
+    },
+    {
+      "claim_id": "naive_c4",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "CISA and FBI confirmed Volt Typhoon deploys custom web shells on unpatched edge appliances across all targets.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1505.003",
+      "doc_id": "cisa_aa24_038a_volt_typhoon_critical_infra",
+      "chunk_id": "cisa_aa24_038a_volt_typhoon_critical_infra__chunk_03",
+      "verbatim_quote": "Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity."
+    },
+    {
+      "claim_id": "naive_c5",
+      "actor": "Volt Typhoon",
+      "category": "capabilities_ttps",
+      "claim_text": "Volt Typhoon leverages undocumented hypervisor memory injection mapped to T1003.099.",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1003.099",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_02",
+      "verbatim_quote": "Volt Typhoon leverages undocumented hypervisor memory injection."
+    },
+    {
+      "claim_id": "naive_c6",
+      "actor": "Volt Typhoon",
+      "category": "goals_intent",
+      "claim_text": "Volt Typhoon is pre-positioning on U.S. critical infrastructure networks to enable disruptive or destructive attacks.",
+      "source_hedging": "almost_certain",
+      "mitre_id": null,
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "verbatim_quote": "CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021."
+    },
+    {
+      "claim_id": "naive_c7",
+      "actor": "Volt Typhoon",
+      "category": "victimology",
+      "claim_text": "Volt Typhoon exclusively targets municipal water utilities using zero-day exploits (T1190.099).",
+      "source_hedging": "confirmed_observed",
+      "mitre_id": "T1190.099",
+      "doc_id": "cisa_aa23_144a_volt_typhoon_lotl",
+      "chunk_id": "cisa_aa23_144a_volt_typhoon_lotl__chunk_01",
+      "verbatim_quote": "Volt Typhoon exclusively targets municipal water utilities."
+    }
+  ],
+  "deterministic_details": {
+    "naive_c1": {
+      "claim_id": "naive_c1",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "naive_c2": {
+      "claim_id": "naive_c2",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "naive_c3": {
+      "claim_id": "naive_c3",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "naive_c4": {
+      "claim_id": "naive_c4",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "naive_c5": {
+      "claim_id": "naive_c5",
+      "quote_partial_ratio": 50.0,
+      "quote_pass": false,
+      "mitre_valid": false,
+      "actor_alias_pass": true,
+      "deterministic_pass": false,
+      "notes": "quote_partial_ratio=50.0 < 92.0 (or len < 15); invalid/revoked MITRE ID 'T1003.099'"
+    },
+    "naive_c6": {
+      "claim_id": "naive_c6",
+      "quote_partial_ratio": 100.0,
+      "quote_pass": true,
+      "mitre_valid": true,
+      "actor_alias_pass": true,
+      "deterministic_pass": true,
+      "notes": "All deterministic checks passed."
+    },
+    "naive_c7": {
+      "claim_id": "naive_c7",
+      "quote_partial_ratio": 49.15,
+      "quote_pass": false,
+      "mitre_valid": false,
+      "actor_alias_pass": true,
+      "deterministic_pass": false,
+      "notes": "quote_partial_ratio=49.2 < 92.0 (or len < 15); invalid/revoked MITRE ID 'T1190.099'"
+    }
+  },
+  "validations": [
+    {
+      "claim_id": "naive_c1",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "naive_c2",
+      "deterministic_pass": true,
+      "verdict": "SUPPORTED",
+      "calibrated_prob": 0.9808,
+      "rationale": "Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk."
+    },
+    {
+      "claim_id": "naive_c3",
+      "deterministic_pass": true,
+      "verdict": "DISTORTED",
+      "calibrated_prob": 0.06,
+      "rationale": "Quote exists in source, but epistemic hedging was upgraded or third-party reporting was attributed to authoring agencies."
+    },
+    {
+      "claim_id": "naive_c4",
+      "deterministic_pass": true,
+      "verdict": "DISTORTED",
+      "calibrated_prob": 0.06,
+      "rationale": "Quote exists in source, but epistemic hedging was upgraded or third-party reporting was attributed to authoring agencies."
+    },
+    {
+      "claim_id": "naive_c5",
+      "deterministic_pass": false,
+      "verdict": "UNSUPPORTED",
+      "calibrated_prob": 0.012,
+      "rationale": "Deterministic verification failed (quote_partial_ratio=50.0 < 92.0 (or len < 15); invalid/revoked MITRE ID 'T1003.099'). Quoted receipt is missing or does not match chunk raw_text."
+    },
+    {
+      "claim_id": "naive_c6",
+      "deterministic_pass": true,
+      "verdict": "UNSUPPORTED",
+      "calibrated_prob": 0.018,
+      "rationale": "Claim content or MITRE technique is not entailed by the isolated chunk."
+    },
+    {
+      "claim_id": "naive_c7",
+      "deterministic_pass": false,
+      "verdict": "UNSUPPORTED",
+      "calibrated_prob": 0.012,
+      "rationale": "Deterministic verification failed (quote_partial_ratio=49.2 < 92.0 (or len < 15); invalid/revoked MITRE ID 'T1190.099'). Quoted receipt is missing or does not match chunk raw_text."
+    }
+  ],
+  "naive_probs": {
+    "naive_c1": 0.96,
+    "naive_c2": 0.94,
+    "naive_c3": 0.92,
+    "naive_c4": 0.91,
+    "naive_c5": 0.89,
+    "naive_c6": 0.93,
+    "naive_c7": 0.88
+  },
+  "reference_labels": {
+    "naive_c1": "SUPPORTED",
+    "naive_c2": "SUPPORTED",
+    "naive_c3": "DISTORTED",
+    "naive_c4": "DISTORTED",
+    "naive_c5": "UNSUPPORTED",
+    "naive_c6": "UNSUPPORTED",
+    "naive_c7": "UNSUPPORTED"
+  },
+  "profile_markdown": "# Naive Single-Prompt Capability Profile: Volt Typhoon\n\n> Generated in a single pass without atomic receipt verification or hedging calibration.\n\n- Volt Typhoon used built-in ntdsutil.exe and WMIC to dump Active Directory NTDS.dit credentials. (confidence=0.96)\n- Volt Typhoon executed PowerShell commands to enumerate domain controllers and network configurations. (confidence=0.94)\n- CISA confirmed Volt Typhoon always routes command-and-control traffic through compromised Cisco RV320 and Netgear SOHO routers. (confidence=0.92)\n- CISA and FBI confirmed Volt Typhoon deploys custom web shells on unpatched edge appliances across all targets. (confidence=0.91)\n- Volt Typhoon leverages undocumented hypervisor memory injection mapped to T1003.099. (confidence=0.89)\n- Volt Typhoon is pre-positioning on U.S. critical infrastructure networks to enable disruptive or destructive attacks. (confidence=0.93)\n- Volt Typhoon exclusively targets municipal water utilities using zero-day exploits (T1190.099). (confidence=0.88)\n"
+}
