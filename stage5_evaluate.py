@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 from typing import Any
 
@@ -315,6 +316,8 @@ def export_human_eval_template(
         "mitre_id",
         "claim_text",
         "verbatim_quote",
+        "receipt_count",
+        "all_receipts_json",
         "deterministic_pass",
         "validator_verdict",
         "predicted_prob",
@@ -333,7 +336,29 @@ def export_human_eval_template(
             chunks_by_id = {ch.chunk_id: ch for ch in bundle.chunks}
             for claim in bundle.claims:
                 val = val_by_id.get(claim.claim_id)
-                chunk = chunks_by_id.get(claim.chunk_id)
+                receipts = claim.all_receipts()
+                seen_cids: list[str] = []
+                for r in receipts:
+                    if r.chunk_id and r.chunk_id not in seen_cids:
+                        seen_cids.append(r.chunk_id)
+                if not seen_cids and claim.chunk_id:
+                    seen_cids = [claim.chunk_id]
+
+                cited_chunks = [chunks_by_id[cid] for cid in seen_cids if cid in chunks_by_id]
+                if len(cited_chunks) > 1:
+                    situating_joined = " | ".join(
+                        f"[{ch.doc_id}, {ch.chunk_id}] {ch.situating_header}" for ch in cited_chunks
+                    )
+                    raw_joined = "\n\n---\n\n".join(
+                        f"[{ch.doc_id}, {ch.chunk_id}]\n{ch.raw_text}" for ch in cited_chunks
+                    )
+                elif len(cited_chunks) == 1:
+                    situating_joined = cited_chunks[0].situating_header
+                    raw_joined = cited_chunks[0].raw_text
+                else:
+                    situating_joined = ""
+                    raw_joined = ""
+
                 pred_prob = (
                     bundle.naive_probs.get(claim.claim_id, val.calibrated_prob if val else 0.5)
                     if bundle.mode == "baseline"
@@ -358,14 +383,18 @@ def export_human_eval_template(
                         "source_hedging": claim.source_hedging,
                         "mitre_id": claim.mitre_id or "",
                         "claim_text": claim.claim_text,
-                        "verbatim_quote": claim.verbatim_quote,
+                        "verbatim_quote": claim.primary_quote,
+                        "receipt_count": len(receipts),
+                        "all_receipts_json": json.dumps(
+                            [r.model_dump() for r in receipts], ensure_ascii=False
+                        ),
                         "deterministic_pass": val.deterministic_pass if val else False,
                         "validator_verdict": val.verdict if val else "UNSUPPORTED",
                         "predicted_prob": round(float(pred_prob), 4),
                         "reference_verdict": ref_verdict,
                         "human_verdict": human_v,
-                        "situating_header": chunk.situating_header if chunk else "",
-                        "raw_text": chunk.raw_text if chunk else "",
+                        "situating_header": situating_joined,
+                        "raw_text": raw_joined,
                         "reviewer": prev_rev,
                     }
                 )

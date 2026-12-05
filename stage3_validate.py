@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -52,26 +53,37 @@ def parse_rlcr_output(text: str) -> tuple[VerdictLiteral, float, str]:
     return verdict, prob, rationale
 
 
-def build_isolated_validator_prompt(chunk: ContextualChunk, claim: AtomicClaim) -> str:
-    """Format strictly isolated (ContextualChunk, AtomicClaim) context for validation."""
+def build_isolated_validator_prompt(
+    chunk: ContextualChunk | list[ContextualChunk],
+    claim: AtomicClaim,
+) -> str:
+    """Format strictly isolated (cited ContextualChunk(s), AtomicClaim) context for validation."""
+    chunk_list = chunk if isinstance(chunk, list) else [chunk]
+    chunks_text = "\n\n".join(
+        f"[ContextualChunk {idx}]\n"
+        f"doc_id: {ch.doc_id}\n"
+        f"chunk_id: {ch.chunk_id}\n"
+        f"section_title: {ch.section_title}\n"
+        f"situating_header: {ch.situating_header}\n"
+        f"raw_text: {ch.raw_text}"
+        for idx, ch in enumerate(chunk_list, start=1)
+    )
+    receipts_json = json.dumps([r.model_dump() for r in claim.all_receipts()], indent=2)
     return (
-        "Evaluate whether the AtomicClaim is strictly supported by the isolated ContextualChunk.\n"
+        "Evaluate whether the consolidated AtomicClaim is strictly entailed by the cited ContextualChunk(s), "
+        "and verify consolidation did not exaggerate scope or upgrade epistemic hedging.\n"
         "Output format:\n"
-        "<think>Brief verification of facts, actor attribution, and ICD 203 hedging.</think>\n"
+        "<think>Brief verification of entailment, scope, actor attribution, and ICD 203 hedging.</think>\n"
         "<verdict>SUPPORTED|DISTORTED|UNSUPPORTED</verdict>\n"
         "<prob>0.XX</prob>\n\n"
-        f"[ContextualChunk]\n"
-        f"doc_id: {chunk.doc_id}\n"
-        f"section_title: {chunk.section_title}\n"
-        f"situating_header: {chunk.situating_header}\n"
-        f"raw_text: {chunk.raw_text}\n\n"
+        f"{chunks_text}\n\n"
         f"[AtomicClaim]\n"
         f"actor: {claim.actor}\n"
         f"category: {claim.category}\n"
         f"source_hedging: {claim.source_hedging}\n"
         f"mitre_id: {claim.mitre_id}\n"
         f"claim_text: {claim.claim_text}\n"
-        f"verbatim_quote: {claim.verbatim_quote}\n"
+        f"receipts: {receipts_json}\n"
     )
 
 
@@ -87,29 +99,60 @@ class BaseValidator(ABC):
     ) -> ValidationResult:
         """Validate one (ContextualChunk, AtomicClaim) pair in complete isolation."""
 
+    def validate_consolidated_claim(
+        self,
+        chunks: list[ContextualChunk],
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        """Validate one consolidated AtomicClaim against the list of chunks cited by its receipts."""
+        if not chunks:
+            return ValidationResult(
+                claim_id=claim.claim_id,
+                deterministic_pass=False,
+                verdict="UNSUPPORTED",
+                calibrated_prob=0.0,
+                rationale="No cited chunks available; cannot verify consolidated claim.",
+            )
+        return self.validate_claim(chunk=chunks[0], claim=claim, det_detail=det_detail)
+
     def validate_claims(
         self,
         claims: list[AtomicClaim],
         chunks_by_id: dict[str, ContextualChunk],
         det_details: dict[str, DeterministicCheckDetail],
     ) -> list[ValidationResult]:
-        """Validate each claim independently without cross-claim or full-report leakage."""
+        """Validate each claim independently against only the chunks cited by its receipts."""
         results: list[ValidationResult] = []
         for claim in claims:
-            chunk = chunks_by_id.get(claim.chunk_id)
             det = det_details[claim.claim_id]
-            if chunk is None:
+            cited_chunks: list[ContextualChunk] = []
+            seen_cids: set[str] = set()
+            for r in claim.all_receipts():
+                if r.chunk_id not in seen_cids and r.chunk_id in chunks_by_id:
+                    seen_cids.add(r.chunk_id)
+                    cited_chunks.append(chunks_by_id[r.chunk_id])
+
+            if not cited_chunks:
                 results.append(
                     ValidationResult(
                         claim_id=claim.claim_id,
                         deterministic_pass=False,
                         verdict="UNSUPPORTED",
                         calibrated_prob=0.0,
-                        rationale=f"Chunk '{claim.chunk_id}' missing; cannot verify claim.",
+                        rationale=f"Cited chunk(s) missing; cannot verify claim '{claim.claim_id}'.",
                     )
                 )
                 continue
-            results.append(self.validate_claim(chunk=chunk, claim=claim, det_detail=det))
+
+            if len(cited_chunks) == 1:
+                results.append(
+                    self.validate_claim(chunk=cited_chunks[0], claim=claim, det_detail=det)
+                )
+            else:
+                results.append(
+                    self.validate_consolidated_claim(chunks=cited_chunks, claim=claim, det_detail=det)
+                )
         return results
 
 
@@ -157,15 +200,15 @@ class ZeroShotAPIValidator(BaseValidator):
         self.validator_model = validator_model
         self.k_samples = k_samples
 
-    def validate_claim(
+    def _validate_against_chunks(
         self,
-        chunk: ContextualChunk,
+        chunks: ContextualChunk | list[ContextualChunk],
         claim: AtomicClaim,
         det_detail: DeterministicCheckDetail,
     ) -> ValidationResult:
         votes = self.llm.sample_validator_votes(
             model=self.validator_model,
-            chunk=chunk,
+            chunks=chunks,
             claim=claim,
             k=self.k_samples,
         )
@@ -183,6 +226,24 @@ class ZeroShotAPIValidator(BaseValidator):
             calibrated_prob=round(prob, 4),
             rationale=rationale.strip(),
         )
+
+    def validate_claim(
+        self,
+        chunk: ContextualChunk,
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        return self._validate_against_chunks(chunk, claim, det_detail)
+
+    def validate_consolidated_claim(
+        self,
+        chunks: list[ContextualChunk],
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        if not chunks:
+            return super().validate_consolidated_claim(chunks, claim, det_detail)
+        return self._validate_against_chunks(chunks, claim, det_detail)
 
 
 class OpenWeightValidator(BaseValidator):
@@ -232,13 +293,13 @@ class OpenWeightValidator(BaseValidator):
         outputs = self._hf_model.generate(**inputs, max_new_tokens=384, temperature=0.1)
         return self._hf_tokenizer.decode(outputs[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True)
 
-    def validate_claim(
+    def _validate_against_chunks(
         self,
-        chunk: ContextualChunk,
+        chunks: ContextualChunk | list[ContextualChunk],
         claim: AtomicClaim,
         det_detail: DeterministicCheckDetail,
     ) -> ValidationResult:
-        prompt = build_isolated_validator_prompt(chunk=chunk, claim=claim)
+        prompt = build_isolated_validator_prompt(chunk=chunks, claim=claim)
         completion: str | None = None
 
         if self.endpoint_url:
@@ -246,10 +307,9 @@ class OpenWeightValidator(BaseValidator):
         elif self.llm_fallback is None:
             completion = self._infer_via_local_unsloth(prompt)
         else:
-            # Deterministic offline/CPU fallback using the isolated prompt logic
             votes = self.llm_fallback.sample_validator_votes(
                 model=self.model_path_or_id,
-                chunk=chunk,
+                chunks=chunks,
                 claim=claim,
                 k=1,
             )
@@ -273,3 +333,21 @@ class OpenWeightValidator(BaseValidator):
             calibrated_prob=round(prob, 4),
             rationale=rationale,
         )
+
+    def validate_claim(
+        self,
+        chunk: ContextualChunk,
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        return self._validate_against_chunks(chunk, claim, det_detail)
+
+    def validate_consolidated_claim(
+        self,
+        chunks: list[ContextualChunk],
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        if not chunks:
+            return super().validate_consolidated_claim(chunks, claim, det_detail)
+        return self._validate_against_chunks(chunks, claim, det_detail)

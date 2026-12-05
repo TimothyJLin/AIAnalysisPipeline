@@ -36,6 +36,11 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "1. Test Prompt" in source
     assert "2. Step-by-Step Pipeline Flowchart" in source
     assert "3. Final Output Comparisons" in source
+    assert "Consolidate Across Chunks (Stage 2.5)" in source
+    assert "Raw Chunks" in source
+    assert "Chunks Skipped" in source
+    assert "Consolidated Claims" in source
+    assert "Attached SourceReceipts" in source
     assert "Source / Quote" in source
     assert "Probability True" in source
     assert "View Full Written Grounded Capability Profile" in source

@@ -93,7 +93,7 @@ def _hallucinate_unsupported_claim(claim: AtomicClaim, chunk: ContextualChunk) -
     return claim.model_copy(
         update={
             "claim_id": f"{claim.claim_id}_unsupported",
-            "category": "capabilities_ttps",
+            "category": "operational_tradecraft_ttps",
             "claim_text": (
                 f"{claim.actor} deployed an undocumented BIOS firmware rootkit ({hallucinated_id}) "
                 f"unrelated to {chunk.section_title}."

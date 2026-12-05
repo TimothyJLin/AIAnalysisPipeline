@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 HedgingLiteral = Literal[
     "confirmed_observed",
@@ -16,10 +16,26 @@ HedgingLiteral = Literal[
 ]
 
 ClaimCategory = Literal[
-    "goals_intent",
-    "capabilities_ttps",
-    "resources_infrastructure",
-    "victimology",
+    "strategic_intent",
+    "initial_access_exploitation",
+    "operational_tradecraft_ttps",
+    "infrastructure_resources",
+    "victimology_targeting",
+    "evidence_gaps_constraints",
+]
+
+LEGACY_CATEGORY_MAP: dict[str, str] = {
+    "goals_intent": "strategic_intent",
+    "capabilities_ttps": "operational_tradecraft_ttps",
+    "resources_infrastructure": "infrastructure_resources",
+    "victimology": "victimology_targeting",
+}
+
+SourceAttribution = Literal[
+    "authoring_agency_confirmed",
+    "industry_partner_reported",
+    "analytic_judgment",
+    "unspecified",
 ]
 
 VerdictLiteral = Literal["SUPPORTED", "DISTORTED", "UNSUPPORTED"]
@@ -35,8 +51,17 @@ class ContextualChunk(BaseModel):
     raw_text: str
 
 
+class SourceReceipt(BaseModel):
+    """Verbatim source receipt backing an analytical capability claim."""
+
+    doc_id: str
+    chunk_id: str
+    verbatim_quote: str
+    source_attribution: SourceAttribution = "unspecified"
+
+
 class AtomicClaim(BaseModel):
-    """Single atomic capability claim backed by a verbatim source quote."""
+    """Analytical capability claim backed by one or more verbatim source receipts."""
 
     claim_id: str
     actor: str
@@ -44,15 +69,99 @@ class AtomicClaim(BaseModel):
     claim_text: str
     source_hedging: HedgingLiteral
     mitre_id: Optional[str] = None
-    doc_id: str
-    chunk_id: str
-    verbatim_quote: str
+    receipts: list[SourceReceipt] = Field(default_factory=list)
+    # Backward-compatible primary receipt fields synced automatically
+    doc_id: str = ""
+    chunk_id: str = ""
+    verbatim_quote: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_legacy_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        payload = dict(data)
+        raw_cat = payload.get("category")
+        if isinstance(raw_cat, str) and raw_cat in LEGACY_CATEGORY_MAP:
+            payload["category"] = LEGACY_CATEGORY_MAP[raw_cat]
+
+        receipts = payload.get("receipts")
+        doc_id = str(payload.get("doc_id") or "")
+        chunk_id = str(payload.get("chunk_id") or "")
+        quote = str(payload.get("verbatim_quote") or "")
+
+        if not receipts and (quote or doc_id or chunk_id):
+            payload["receipts"] = [
+                {
+                    "doc_id": doc_id,
+                    "chunk_id": chunk_id,
+                    "verbatim_quote": quote,
+                    "source_attribution": "unspecified",
+                }
+            ]
+        elif receipts and isinstance(receipts, list) and len(receipts) > 0:
+            first = receipts[0]
+            first_doc = first.get("doc_id", "") if isinstance(first, dict) else getattr(first, "doc_id", "")
+            first_chunk = first.get("chunk_id", "") if isinstance(first, dict) else getattr(first, "chunk_id", "")
+            first_quote = first.get("verbatim_quote", "") if isinstance(first, dict) else getattr(first, "verbatim_quote", "")
+            if not doc_id:
+                payload["doc_id"] = first_doc
+            if not chunk_id:
+                payload["chunk_id"] = first_chunk
+            if not quote:
+                payload["verbatim_quote"] = first_quote
+        return payload
+
+    @property
+    def primary_quote(self) -> str:
+        """Return the primary verbatim quote backing this claim."""
+        if self.verbatim_quote:
+            return self.verbatim_quote
+        if self.receipts:
+            return self.receipts[0].verbatim_quote
+        return ""
+
+    def all_receipts(self) -> list[SourceReceipt]:
+        """Return all SourceReceipts, respecting model_copy updates on legacy primary fields."""
+        if len(self.receipts) == 1:
+            r0 = self.receipts[0]
+            if (
+                (self.verbatim_quote and self.verbatim_quote != r0.verbatim_quote)
+                or (self.doc_id and self.doc_id != r0.doc_id)
+                or (self.chunk_id and self.chunk_id != r0.chunk_id)
+            ):
+                return [
+                    SourceReceipt(
+                        doc_id=self.doc_id or r0.doc_id,
+                        chunk_id=self.chunk_id or r0.chunk_id,
+                        verbatim_quote=self.verbatim_quote or r0.verbatim_quote,
+                        source_attribution=r0.source_attribution,
+                    )
+                ]
+        if self.receipts:
+            return list(self.receipts)
+        if self.verbatim_quote or self.doc_id or self.chunk_id:
+            return [
+                SourceReceipt(
+                    doc_id=self.doc_id,
+                    chunk_id=self.chunk_id,
+                    verbatim_quote=self.verbatim_quote,
+                )
+            ]
+        return []
 
 
 class ExtractedClaimList(BaseModel):
     """Structured wrapper returned by Stage 1 LLM extraction."""
 
     claims: list[AtomicClaim] = Field(default_factory=list)
+
+
+class ConsolidatedClaimPayload(BaseModel):
+    """Structured output returned by Stage 2.5 cross-chunk consolidation."""
+
+    claim_text: str
+    source_hedging: HedgingLiteral
 
 
 class DeterministicCheckDetail(BaseModel):
@@ -71,6 +180,8 @@ class DeterministicCheckDetail(BaseModel):
     actor_check_mode: str = ""
     # True when the only actor evidence is an alias whose link to the target actor is disputed.
     contested_alias: bool = False
+    valid_receipt_count: int = 0
+    total_receipt_count: int = 0
 
 
 class ValidationResult(BaseModel):
@@ -101,6 +212,11 @@ class PipelineRunBundle(BaseModel):
     generator_model: str = ""
     validator_model: str = ""
     corpus_dir: str = ""
+    total_chunks: int = 0
+    skipped_chunks: int = 0
+    raw_claims_count: int = 0
+    post_stage2_claims_count: int = 0
+    consolidated_claims_count: int = 0
     chunks: list[ContextualChunk] = Field(default_factory=list)
     claims: list[AtomicClaim] = Field(default_factory=list)
     deterministic_details: dict[str, DeterministicCheckDetail] = Field(default_factory=dict)

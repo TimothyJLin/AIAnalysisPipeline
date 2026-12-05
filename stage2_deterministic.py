@@ -10,7 +10,7 @@ import httpx
 from rapidfuzz import fuzz
 
 import config
-from schemas import AtomicClaim, ContextualChunk, DeterministicCheckDetail
+from schemas import AtomicClaim, ContextualChunk, DeterministicCheckDetail, SourceReceipt
 
 # Offline STIX 2.1 Enterprise seed bundle used only if mitre_enterprise.json cannot be downloaded.
 _SEED_ENTERPRISE_TECHNIQUES: list[tuple[str, str, bool]] = [
@@ -293,6 +293,106 @@ def check_claim_deterministic(
         quote_exact=quote_exact,
         actor_check_mode=actor_mode,
         contested_alias=contested,
+        valid_receipt_count=1 if deterministic_pass else 0,
+        total_receipt_count=1,
+    )
+
+
+def audit_and_prune_claim_receipts(
+    claim: AtomicClaim,
+    chunks_by_id: dict[str, ContextualChunk],
+    mitre_index: MitreStixIndex,
+    attribution_by_doc: dict[str, str] | None = None,
+) -> tuple[AtomicClaim, DeterministicCheckDetail]:
+    """Audit every SourceReceipt on a claim, dropping invalid receipts immediately."""
+    attr_map = attribution_by_doc or {}
+    receipts = claim.all_receipts()
+    if not receipts:
+        return claim, DeterministicCheckDetail(
+            claim_id=claim.claim_id,
+            quote_partial_ratio=0.0,
+            quote_pass=False,
+            mitre_valid=mitre_index.is_valid_id(claim.mitre_id),
+            actor_alias_pass=False,
+            deterministic_pass=False,
+            notes="Claim has no source receipts.",
+            actor_check_mode="failed",
+            valid_receipt_count=0,
+            total_receipt_count=0,
+        )
+
+    mitre_valid = mitre_index.is_valid_id(claim.mitre_id)
+    valid_receipts: list[SourceReceipt] = []
+    best_score = 0.0
+    any_exact = False
+    any_contested = False
+    actor_modes: list[str] = []
+    failure_notes: list[str] = []
+
+    for r in receipts:
+        chunk = chunks_by_id.get(r.chunk_id)
+        attribution = attr_map.get(r.doc_id, "unknown")
+        if chunk is None:
+            failure_notes.append(f"[{r.chunk_id}] missing chunk")
+            continue
+
+        score, fuzzy_pass = verify_quote_fuzzy(r.verbatim_quote, chunk.raw_text)
+        exact = verify_quote_exact(r.verbatim_quote, chunk.raw_text)
+        nums_ok = numbers_preserved(r.verbatim_quote, chunk.raw_text)
+        q_pass = exact or (fuzzy_pass and nums_ok)
+        actor_pass, a_mode, contested = resolve_actor_check(claim.actor, chunk, attribution)
+
+        best_score = max(best_score, score)
+        if q_pass and actor_pass:
+            valid_receipts.append(r)
+            any_exact = any_exact or exact
+            any_contested = any_contested or contested
+            actor_modes.append(a_mode)
+        else:
+            if not q_pass:
+                if fuzzy_pass and not nums_ok:
+                    failure_notes.append(f"[{r.chunk_id}] number mismatch in quote")
+                else:
+                    failure_notes.append(f"[{r.chunk_id}] quote_partial_ratio={score:.1f} < {config.QUOTE_FUZZY_THRESHOLD:.1f}")
+            if not actor_pass:
+                failure_notes.append(f"[{r.chunk_id}] actor/alias missing")
+
+    if not mitre_valid:
+        failure_notes.append(f"invalid/revoked MITRE ID '{claim.mitre_id}'")
+
+    det_pass = mitre_valid and len(valid_receipts) > 0
+    if valid_receipts:
+        primary = valid_receipts[0]
+        pruned_claim = claim.model_copy(
+            update={
+                "receipts": valid_receipts,
+                "doc_id": primary.doc_id,
+                "chunk_id": primary.chunk_id,
+                "verbatim_quote": primary.verbatim_quote,
+            }
+        )
+    else:
+        pruned_claim = claim
+
+    notes = "All deterministic checks passed."
+    if not det_pass:
+        notes = "; ".join(failure_notes) if failure_notes else "All receipts failed deterministic verification."
+    elif len(valid_receipts) < len(receipts):
+        notes = f"Kept {len(valid_receipts)}/{len(receipts)} valid receipts (dropped invalid receipts)."
+
+    return pruned_claim, DeterministicCheckDetail(
+        claim_id=claim.claim_id,
+        quote_partial_ratio=round(best_score, 2),
+        quote_pass=len(valid_receipts) > 0,
+        mitre_valid=mitre_valid,
+        actor_alias_pass=len(actor_modes) > 0,
+        deterministic_pass=det_pass,
+        notes=notes,
+        quote_exact=any_exact,
+        actor_check_mode=actor_modes[0] if actor_modes else "failed",
+        contested_alias=any_contested,
+        valid_receipt_count=len(valid_receipts),
+        total_receipt_count=len(receipts),
     )
 
 
@@ -302,16 +402,19 @@ def run_deterministic_checks(
     mitre_index: MitreStixIndex | None = None,
     attribution_by_doc: dict[str, str] | None = None,
 ) -> dict[str, DeterministicCheckDetail]:
-    """Run deterministic Stage 2 checks for every extracted AtomicClaim.
-
-    attribution_by_doc comes from the corpus manifest (corpus.doc_attribution); without it the
-    actor must be named inside each chunk.
-    """
+    """Run deterministic Stage 2 checks for every extracted AtomicClaim."""
     index = mitre_index or MitreStixIndex()
     attribution_by_doc = attribution_by_doc or {}
     results: dict[str, DeterministicCheckDetail] = {}
     for claim in claims:
-        chunk = chunks_by_id.get(claim.chunk_id)
-        attribution = attribution_by_doc.get(claim.doc_id, "unknown")
-        results[claim.claim_id] = check_claim_deterministic(claim, chunk, index, attribution)
+        receipts = claim.all_receipts()
+        if len(receipts) > 1:
+            _, detail = audit_and_prune_claim_receipts(
+                claim, chunks_by_id, index, attribution_by_doc
+            )
+            results[claim.claim_id] = detail
+        else:
+            chunk = chunks_by_id.get(claim.chunk_id)
+            attribution = attribution_by_doc.get(claim.doc_id, "unknown")
+            results[claim.claim_id] = check_claim_deterministic(claim, chunk, index, attribution)
     return results

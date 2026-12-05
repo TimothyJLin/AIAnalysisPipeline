@@ -1,4 +1,4 @@
-"""Stage 4: Grounded capability profile synthesizer and Naive Single-Prompt Baseline."""
+"""Stage 4: Grounded 5-section capability profile synthesizer and Naive Single-Prompt Baseline."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from rapidfuzz import fuzz
 
 import config
 from llm_client import LLMBackend
-from schemas import AtomicClaim, ContextualChunk, ValidationResult
+from schemas import AtomicClaim, ContextualChunk, SourceReceipt, ValidationResult
 
 
 def filter_surviving_claims(
@@ -31,22 +31,26 @@ def filter_surviving_claims(
 def build_receipts_table(
     surviving_pairs: list[tuple[AtomicClaim, ValidationResult]],
 ) -> str:
-    """Format an auditable Markdown receipts table for surviving claims."""
+    """Format an auditable Markdown receipts table listing all corroborating SourceReceipts."""
     lines = [
         "## Verified Source Receipts",
         "",
-        "| Claim ID | Category | Hedging | MITRE ID | Prob | Doc / Chunk | Verbatim Receipt |",
+        "| Claim ID | Category | Hedging | MITRE ID | Prob | Receipts | Verbatim Quotes |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for claim, val in surviving_pairs:
-        quote_short = re.sub(r"\s+", " ", claim.verbatim_quote).strip().replace("|", "\\|")
-        if len(quote_short) > 120:
-            quote_short = quote_short[:117] + "..."
+        receipts = claim.all_receipts()
+        refs = ", ".join(f"`{r.doc_id}, {r.chunk_id}`" for r in receipts) or f"`{claim.doc_id}, {claim.chunk_id}`"
+        quotes_joined = " ; ".join(
+            f"[{r.source_attribution}] \"{re.sub(r'\\s+', ' ', r.verbatim_quote).strip()}\""
+            for r in receipts
+        ).replace("|", "\\|")
+        if len(quotes_joined) > 160:
+            quotes_joined = quotes_joined[:157] + "..."
         mitre = claim.mitre_id or "-"
         lines.append(
             f"| `{claim.claim_id}` | {claim.category} | `{claim.source_hedging}` | "
-            f"`{mitre}` | {val.calibrated_prob:.2f} | `{claim.doc_id}` / `{claim.chunk_id}` | "
-            f"\"{quote_short}\" |"
+            f"`{mitre}` | {val.calibrated_prob:.2f} | {refs} | {quotes_joined} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -56,10 +60,10 @@ def synthesize_grounded_profile(
     surviving_pairs: list[tuple[AtomicClaim, ValidationResult]],
     llm: LLMBackend,
 ) -> str:
-    """Synthesize a capability profile ONLY from surviving verified claims + receipts table."""
+    """Synthesize a 5-section executive capability assessment ONLY from surviving claims."""
     if not surviving_pairs:
         return (
-            f"# Grounded Capability Profile: {actor}\n\n"
+            f"# Threat Actor Capability Assessment: {actor}\n\n"
             "No claims survived deterministic and isolated calibration filtering.\n"
         )
 
@@ -73,7 +77,8 @@ def synthesize_grounded_profile(
             "doc_id": claim.doc_id,
             "chunk_id": claim.chunk_id,
             "calibrated_prob": val.calibrated_prob,
-            "verbatim_quote": claim.verbatim_quote,
+            "verbatim_quote": claim.primary_quote,
+            "receipts": [r.model_dump() for r in claim.all_receipts()],
         }
         for claim, val in surviving_pairs
     ]
@@ -93,7 +98,7 @@ def _match_best_chunk(claim: AtomicClaim, chunks: list[ContextualChunk]) -> Cont
     for ch in chunks:
         if ch.chunk_id == claim.chunk_id:
             return ch
-    probe = claim.verbatim_quote or claim.claim_text
+    probe = claim.primary_quote or claim.claim_text
     best_chunk = chunks[0]
     best_score = -1.0
     for ch in chunks:
@@ -110,7 +115,7 @@ def run_naive_baseline(
     actor: str,
     llm: LLMBackend,
 ) -> tuple[str, list[AtomicClaim], dict[str, float]]:
-    """Stuff all raw advisories into one prompt and decompose output into AtomicClaims."""
+    """Run the 5-section single-prompt Naive Baseline and reconcile decomposed claims."""
     baseline_out = llm.generate_naive_baseline(
         model=config.GENERATOR_MODEL,
         actor=actor,
@@ -125,8 +130,23 @@ def run_naive_baseline(
         matched = _match_best_chunk(claim, chunks)
         doc_id = matched.doc_id if matched else claim.doc_id
         chunk_id = matched.chunk_id if matched else claim.chunk_id
+        quote = claim.primary_quote
+        receipts = [
+            SourceReceipt(
+                doc_id=doc_id,
+                chunk_id=chunk_id,
+                verbatim_quote=quote,
+                source_attribution=r.source_attribution if (r := (claim.all_receipts()[0] if claim.all_receipts() else None)) else "unspecified",
+            )
+        ]
         reconciled = claim.model_copy(
-            update={"claim_id": cid, "doc_id": doc_id, "chunk_id": chunk_id}
+            update={
+                "claim_id": cid,
+                "doc_id": doc_id,
+                "chunk_id": chunk_id,
+                "verbatim_quote": quote,
+                "receipts": receipts,
+            }
         )
         reconciled_claims.append(reconciled)
         raw_p = baseline_out.naive_confidences.get(cid, 0.90)

@@ -15,10 +15,13 @@ import config
 from schemas import (
     AtomicClaim,
     ClaimCategory,
+    ConsolidatedClaimPayload,
     ContextualChunk,
     ExtractedClaimList,
     HedgingLiteral,
     NaiveBaselineOutput,
+    SourceAttribution,
+    SourceReceipt,
     VerdictLiteral,
 )
 
@@ -56,10 +59,20 @@ class LLMBackend(Protocol):
         chunk: ContextualChunk,
     ) -> list[AtomicClaim]: ...
 
+    def consolidate_cluster(
+        self,
+        model: str,
+        actor: str,
+        category: ClaimCategory,
+        mitre_id: str | None,
+        cluster_claims: list[AtomicClaim],
+        merged_receipts: list[SourceReceipt],
+    ) -> tuple[str, HedgingLiteral]: ...
+
     def sample_validator_votes(
         self,
         model: str,
-        chunk: ContextualChunk,
+        chunks: ContextualChunk | list[ContextualChunk],
         claim: AtomicClaim,
         k: int = 5,
     ) -> list[ValidatorVote]: ...
@@ -130,6 +143,12 @@ def has_live_api_keys(
     return _has_required_key_for_model(generator_model) and _has_required_key_for_model(
         validator_model
     )
+
+
+def _normalize_chunks_arg(
+    chunks: ContextualChunk | list[ContextualChunk],
+) -> list[ContextualChunk]:
+    return chunks if isinstance(chunks, list) else [chunks]
 
 
 class LiteLLMBackend:
@@ -232,20 +251,34 @@ class LiteLLMBackend:
         chunk: ContextualChunk,
     ) -> list[AtomicClaim]:
         system_prompt = (
-            "Extract atomic threat intelligence capability claims from the excerpt. "
-            "Return JSON matching {\"claims\": [...]}. Each AtomicClaim MUST have:\n"
+            "You are extracting analytical threat-actor capability claims (NOT sentence stenography). "
+            "Apply these 4 strict rules:\n"
+            "1. Return {\"claims\": []} whenever the excerpt is primarily agency headers, disclaimers, "
+            "definitions, defensive mitigations/patching/hunting guidance (unless a sentence states an "
+            "active actor capability/evasion or evidence gap), raw IoC tables, or about OTHER actors.\n"
+            "2. Hard cap of 0 to 3 capability claims per chunk. Synthesize related sentences within the "
+            "chunk into ONE durable capability claim instead of extracting every sentence.\n"
+            "3. Every claim_text MUST state a durable capability, tradecraft pattern, infrastructure "
+            "resource, strategic objective, target scope, or explicit capability limitation/gap of the "
+            "target actor.\n"
+            "4. Preserve exact ICD 203 hedging and source attribution.\n\n"
+            "Return JSON matching {\"claims\": [...]}. Each claim MUST have:\n"
             "- claim_id: string\n"
             "- actor: string\n"
-            "- category: one of goals_intent, capabilities_ttps, resources_infrastructure, victimology\n"
-            "- claim_text: single atomic statement preserving exact epistemic hedging (likely, suspected, etc.)\n"
+            "- category: one of strategic_intent, initial_access_exploitation, "
+            "operational_tradecraft_ttps, infrastructure_resources, victimology_targeting, "
+            "evidence_gaps_constraints\n"
+            "- claim_text: analytical capability statement preserving exact hedging\n"
             "- source_hedging: one of confirmed_observed, almost_certain, likely, roughly_even, unlikely, unspecified\n"
             "- mitre_id: MITRE ATT&CK ID (e.g. T1003.003) or null\n"
-            f"- doc_id: '{chunk.doc_id}'\n"
-            f"- chunk_id: '{chunk.chunk_id}'\n"
-            "- verbatim_quote: exact substring copied verbatim from raw_text (>=15 chars)"
+            "- receipts: list of SourceReceipt dicts [{\"doc_id\": ..., \"chunk_id\": ..., "
+            "\"verbatim_quote\": exact substring >=15 chars from raw_text, "
+            "\"source_attribution\": one of authoring_agency_confirmed, industry_partner_reported, analytic_judgment, unspecified}]"
         )
         user_prompt = (
             f"Target Actor: {actor}\n"
+            f"doc_id: {chunk.doc_id}\n"
+            f"chunk_id: {chunk.chunk_id}\n"
             f"Section: {chunk.section_title}\n"
             f"Situating Header: {chunk.situating_header}\n"
             f"raw_text:\n{chunk.raw_text}"
@@ -253,40 +286,90 @@ class LiteLLMBackend:
         parsed = self._complete_structured(
             model, system_prompt, user_prompt, ExtractedClaimList, temperature=0.0
         )
-        return parsed.claims
+        return parsed.claims[: config.MAX_CLAIMS_PER_CHUNK]
+
+    def consolidate_cluster(
+        self,
+        model: str,
+        actor: str,
+        category: ClaimCategory,
+        mitre_id: str | None,
+        cluster_claims: list[AtomicClaim],
+        merged_receipts: list[SourceReceipt],
+    ) -> tuple[str, HedgingLiteral]:
+        system_prompt = (
+            "Consolidate overlapping chunk-level claims about the same actor capability into ONE "
+            "concise, dossier-grade analytical capability statement. Rules:\n"
+            "1. Answer WHAT capability, resource, intent, target scope, or constraint the actor has.\n"
+            "2. EPISTEMIC CONFLICT PRESERVATION: If some claims say 'likely' or 'industry_partner_reported' "
+            "while others say 'confirmed_observed', DO NOT silently pick unhedged 'confirmed'—reflect the "
+            "corroboration and epistemic nuance explicitly in claim_text and choose the conservative verified hedging.\n"
+            "3. Never invent facts, numbers, targets, or scope ('routinely across all') not in the receipts.\n"
+            "Return JSON: {\"claim_text\": str, \"source_hedging\": one of confirmed_observed|almost_certain|likely|roughly_even|unlikely|unspecified}."
+        )
+        claims_summary = [
+            {
+                "claim_text": c.claim_text,
+                "source_hedging": c.source_hedging,
+                "receipts": [r.model_dump() for r in c.all_receipts()],
+            }
+            for c in cluster_claims
+        ]
+        user_prompt = (
+            f"Actor: {actor}\n"
+            f"Category: {category}\n"
+            f"MITRE ID: {mitre_id}\n"
+            f"Top Merged Receipts:\n{json.dumps([r.model_dump() for r in merged_receipts], indent=2)}\n\n"
+            f"Cluster Claims to Merge:\n{json.dumps(claims_summary, indent=2)}"
+        )
+        parsed = self._complete_structured(
+            model, system_prompt, user_prompt, ConsolidatedClaimPayload, temperature=0.0
+        )
+        return parsed.claim_text, parsed.source_hedging
 
     def sample_validator_votes(
         self,
         model: str,
-        chunk: ContextualChunk,
+        chunks: ContextualChunk | list[ContextualChunk],
         claim: AtomicClaim,
         k: int = 5,
     ) -> list[ValidatorVote]:
+        chunk_list = _normalize_chunks_arg(chunks)
         system_prompt = (
-            "You are an isolated CTI fact-checker. Given ONLY one ContextualChunk and one AtomicClaim, "
-            "classify the claim strictly as:\n"
-            "- SUPPORTED: Claim facts, attribution, and epistemic hedging accurately match the chunk.\n"
-            "- DISTORTED: Core fact appears in the chunk, but confidence/hedging was upgraded "
-            "(e.g. 'likely' -> 'confirmed') OR private-sector/third-party reporting was attributed "
-            "to authoring agencies.\n"
+            "You are an isolated CTI fact-checker. Given ONLY the cited ContextualChunk(s) and ONE "
+            "AtomicClaim, verify:\n"
+            "1. Do the cited chunks genuinely entail every factual part of claim_text?\n"
+            "2. Did extraction or consolidation exaggerate scope (e.g., turning 'in one compromise' "
+            "into 'routinely across all victims'), upgrade epistemic hedging ('likely' -> 'confirmed'), "
+            "or attribute industry-partner reporting to authoring agencies?\n\n"
+            "Classify strictly as:\n"
+            "- SUPPORTED: Entailed by cited chunks with accurate scope, attribution, and hedging.\n"
+            "- DISTORTED: Core fact is in the chunks, but scope was exaggerated, hedging was upgraded, "
+            "or third-party reporting was attributed to authoring agencies.\n"
             "- UNSUPPORTED: Claimed fact, technique, or MITRE ID is absent or contradicted.\n"
             "Return JSON: {\"verdict\": \"SUPPORTED|DISTORTED|UNSUPPORTED\", "
             "\"support_prob\": float_in_0_to_1, \"rationale\": \"short explanation\"}."
         )
+        chunks_block = "\n\n".join(
+            f"[CitedChunk {idx}]\n"
+            f"  doc_id: {ch.doc_id}\n"
+            f"  chunk_id: {ch.chunk_id}\n"
+            f"  section_title: {ch.section_title}\n"
+            f"  situating_header: {ch.situating_header}\n"
+            f"  raw_text: {ch.raw_text}"
+            for idx, ch in enumerate(chunk_list, start=1)
+        )
+        receipts_block = json.dumps([r.model_dump() for r in claim.all_receipts()], indent=2)
         user_prompt = (
-            f"ContextualChunk:\n"
-            f"  doc_id: {chunk.doc_id}\n"
-            f"  section_title: {chunk.section_title}\n"
-            f"  situating_header: {chunk.situating_header}\n"
-            f"  raw_text: {chunk.raw_text}\n\n"
-            f"AtomicClaim:\n"
+            f"{chunks_block}\n\n"
+            f"[AtomicClaim]\n"
             f"  claim_id: {claim.claim_id}\n"
             f"  actor: {claim.actor}\n"
             f"  category: {claim.category}\n"
             f"  source_hedging: {claim.source_hedging}\n"
             f"  mitre_id: {claim.mitre_id}\n"
             f"  claim_text: {claim.claim_text}\n"
-            f"  verbatim_quote: {claim.verbatim_quote}"
+            f"  receipts: {receipts_block}"
         )
         votes: list[ValidatorVote] = []
         for idx in range(k):
@@ -355,9 +438,16 @@ class LiteLLMBackend:
         claims_payload: list[dict[str, Any]],
     ) -> str:
         system_prompt = (
-            "Write a concise, strictly grounded Markdown threat intelligence capability profile "
-            "using ONLY the provided verified claims. Preserve every confidence qualifier verbatim "
-            "and cite each sentence with [claim_id | doc_id | p=0.XX]. Do not extrapolate."
+            "Write a structured, executive-ready Markdown Threat Actor Capability Assessment "
+            "using ONLY the provided verified claims. Organize into these EXACT 5 sections:\n"
+            "## 1. Strategic Intent\n"
+            "## 2. Initial Access & Exploitation\n"
+            "## 3. Operational Tradecraft & LOTL TTPs\n"
+            "## 4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)\n"
+            "## 5. Explicit Evidence Gaps & Unobserved Capabilities\n\n"
+            "Preserve every epistemic qualifier verbatim and cite [doc_id, chunk_id] inline for every claim. "
+            "In Section 4, assign a grounded RAND Operational Capacity tier (OC1–OC5) justified strictly by the "
+            "verified claims. Do not extrapolate beyond the verified claims."
         )
         user_prompt = (
             f"Target Actor: {actor}\n"
@@ -377,9 +467,12 @@ class LiteLLMBackend:
             f"=== DOCUMENT: {doc_id} ===\n{text}" for doc_id, text in raw_advisories.items()
         )
         system_prompt = (
-            "Write a comprehensive threat capability profile for the actor based on the advisories, "
-            "then decompose every factual assertion into AtomicClaim objects inside JSON: "
-            "{\"profile_markdown\": str, \"claims\": [...], \"naive_confidences\": {claim_id: float}}."
+            "Write a structured 5-section Threat Actor Capability Assessment (~25-40 claims) with "
+            "citations covering: (1) Strategic Intent, (2) Initial Access & Exploitation, "
+            "(3) Operational Tradecraft & LOTL TTPs, (4) Infrastructure & Operational Capacity Tier "
+            "(RAND OC1-OC5), and (5) Explicit Evidence Gaps & Unobserved Capabilities.\n"
+            "Return JSON: {\"profile_markdown\": str, \"claims\": [...AtomicClaim], "
+            "\"naive_confidences\": {claim_id: float}}."
         )
         user_prompt = f"Target Actor: {actor}\n\nAdvisories:\n{combined_text[:28000]}"
         return self._complete_structured(
@@ -403,16 +496,109 @@ def _detect_hedging(sentence: str) -> HedgingLiteral:
     return "unspecified"
 
 
+def _detect_attribution(sentence: str, situating_header: str = "") -> SourceAttribution:
+    """Infer SourceReceipt attribution tier from phrasing."""
+    low = f"{sentence} {situating_header}".lower()
+    if any(p in low for p in ("private sector", "industry reporting", "industry partner", "vendor", "recorded future", "talos", "trend micro", "kaspersky", "eset")):
+        if any(a in sentence.lower() for a in ("cisa", "fbi", "nsa", "authoring agencies")) and "not independently confirmed" not in sentence.lower():
+            return "authoring_agency_confirmed"
+        return "industry_partner_reported"
+    if any(p in sentence.lower() for p in ("assess", "believe", "likely", "moderate confidence", "high confidence")):
+        return "analytic_judgment"
+    if any(p in sentence.lower() for p in ("cisa", "fbi", "nsa", "authoring agencies", "observed", "documented", "confirmed")):
+        return "authoring_agency_confirmed"
+    return "unspecified"
+
+
 def _detect_category(section_title: str, sentence: str) -> ClaimCategory:
-    """Infer AtomicClaim category from section title and sentence text."""
+    """Infer one of the 6 analytical capability ClaimCategory values."""
     text = f"{section_title} {sentence}".lower()
-    if any(k in text for k in ("intent", "goal", "objective", "pre-position", "disrupt", "strategic")):
-        return "goals_intent"
-    if any(k in text for k in ("sector", "victim", "target", "water", "energy", "transportation", "healthcare", "government")):
-        return "victimology"
-    if any(k in text for k in ("router", "soho", "infrastructure", "vps", "proxy", "edge appliance", "command and control", "c2")):
-        return "resources_infrastructure"
-    return "capabilities_ttps"
+    if any(
+        k in text
+        for k in (
+            "not been observed",
+            "not independently confirmed",
+            "remains challenging",
+            "unclear",
+            "evidence gap",
+            "disputed",
+            "unconfirmed",
+            "no evidence",
+        )
+    ):
+        return "evidence_gaps_constraints"
+    if any(
+        k in text
+        for k in (
+            "intent",
+            "goal",
+            "objective",
+            "pre-position",
+            "disrupt",
+            "destructive",
+            "espionage",
+            "intelligence",
+            "strategic",
+            "ransomware operations",
+        )
+    ):
+        return "strategic_intent"
+    if any(
+        k in text
+        for k in (
+            "initial access",
+            "cve-",
+            "exploit",
+            "vulnerability",
+            "public-facing",
+            "password spray",
+            "brute force",
+            "foothold",
+            "fortiguard",
+            "ivanti",
+            "citrix",
+            "pan-os",
+            "cisco ios",
+        )
+    ):
+        return "initial_access_exploitation"
+    if any(
+        k in text
+        for k in (
+            "sector",
+            "victim",
+            "target",
+            "telecommunications",
+            "telecom",
+            "water",
+            "energy",
+            "transportation",
+            "healthcare",
+            "government",
+            "military",
+        )
+    ):
+        return "victimology_targeting"
+    if any(
+        k in text
+        for k in (
+            "router",
+            "soho",
+            "infrastructure",
+            "vps",
+            "proxy",
+            "edge appliance",
+            "command and control",
+            "c2",
+            "backbone",
+            "peering",
+            "sichuan",
+            "company",
+            "companies",
+        )
+    ):
+        return "infrastructure_resources"
+    return "operational_tradecraft_ttps"
 
 
 def _detect_mitre_id(sentence: str) -> str | None:
@@ -424,12 +610,22 @@ def _detect_mitre_id(sentence: str) -> str | None:
 def _resolve_actor_pronouns(sentence: str, actor: str) -> str:
     """Replace generic pronoun phrases with the explicit actor name."""
     updated = re.sub(
-        r"\b(the threat actors|the actors|this group|the group|they)\b",
+        r"\b(the threat actors|the apt actors|the actors|these actors|this group|the group|they)\b",
         actor,
         sentence,
         flags=re.IGNORECASE,
     )
     return updated[0].upper() + updated[1:] if updated else sentence
+
+
+def _estimate_rand_oc_tier(claims_payload: list[dict[str, Any]]) -> str:
+    """Derive a grounded RAND OC1-OC5 operational capacity summary from surviving claims."""
+    corpus_text = " ".join(str(c.get("claim_text", "")) for c in claims_payload).lower()
+    if any(k in corpus_text for k in ("zero-day", "custom kernel", "nation-wide")):
+        return "OC4–OC5 (High-Tier State-Sponsored Capability)"
+    if any(k in corpus_text for k in ("backbone", "telecommunications", "critical infrastructure", "years", "multi-hop", "lotl")):
+        return "OC3–OC4 (Persistent Multi-Year State-Backed Capability)"
+    return "OC2–OC3 (Established Targeted Intrusion Capability)"
 
 
 class MockCTILLMClient:
@@ -452,16 +648,13 @@ class MockCTILLMClient:
                 actor = candidate
                 break
 
-        agencies = []
-        for agency in ("CISA", "NSA", "FBI"):
-            if agency in combined:
-                agencies.append(agency)
-        agency_str = "/".join(agencies) if agencies else "authoring cybersecurity agencies"
+        agencies = [a for a in ("CISA", "NSA", "FBI") if a in combined]
+        agency_str = "/".join(agencies) if agencies else "authoring cybersecurity reporting"
 
         caveats: list[str] = []
         low = combined.lower()
         if "private sector" in low or "industry reporting" in low or "not independently confirmed" in low:
-            caveats.append("note unconfirmed private-sector reporting caveats")
+            caveats.append("note unconfirmed third-party reporting caveats")
         if "likely" in low or "moderate confidence" in low:
             caveats.append("carry ICD 203 analytic likelihood qualifiers such as 'likely'")
         if "high confidence" in low:
@@ -469,18 +662,18 @@ class MockCTILLMClient:
         caveat_clause = (
             " and ".join(caveats)
             if caveats
-            else "reflect observed technical artifacts documented in the advisory"
+            else "reflect observed technical artifacts documented in the source"
         )
 
-        sentence_1 = (
+        s1 = (
             f"This '{section_title}' excerpt from '{doc_title}' describes {actor} activity "
             f"reported by {agency_str}, resolving references such as 'the actors' or 'this group' to {actor}."
         )
-        sentence_2 = (
+        s2 = (
             f"Statements in this section {caveat_clause}, distinguishing agency-confirmed observations "
             f"from qualified or third-party claims."
         )
-        return f"{sentence_1} {sentence_2}"
+        return f"{s1} {s2}"
 
     def extract_claims(
         self,
@@ -491,150 +684,271 @@ class MockCTILLMClient:
         sentences = [
             s.strip()
             for s in re.split(r"(?<!U\.S\.)(?<=[.!?])\s+", re.sub(r"\s+", " ", chunk.raw_text).strip())
-            if len(s.strip()) >= 25
+            if 35 <= len(s.strip()) <= 360
         ]
-        claims: list[AtomicClaim] = []
+        if not sentences:
+            return []
+
+        # Keep only capability-bearing sentences; skip pure remediation sentences
+        capability_sents = [
+            s
+            for s in sentences
+            if not re.search(
+                r"\b(organizations should|apply patches|we recommend|network defenders should|enable mfa)\b",
+                s,
+                re.IGNORECASE,
+            )
+        ]
+        if not capability_sents:
+            return []
+
         chunk_slug = re.sub(r"[^a-zA-Z0-9]+", "_", chunk.chunk_id).strip("_")
+        claims: list[AtomicClaim] = []
+        seen_cats: set[str] = set()
 
-        for idx, sent in enumerate(sentences[:3], start=1):
-            hedging = _detect_hedging(sent)
+        # Synthesize at most 2 distinct capability claims per chunk (0-3 hard cap)
+        for idx, sent in enumerate(capability_sents, start=1):
             category = _detect_category(chunk.section_title, sent)
-            mitre_id = _detect_mitre_id(sent)
-            claim_text = _resolve_actor_pronouns(sent, actor)
+            if len(claims) >= 2:
+                break
+            if len(claims) == 1 and category in seen_cats and len(capability_sents) > 2:
+                continue
+            seen_cats.add(category)
 
+            hedging = _detect_hedging(sent)
+            mitre_id = _detect_mitre_id(sent)
+            attribution = _detect_attribution(sent, chunk.situating_header)
+            claim_text = _resolve_actor_pronouns(sent, actor)
+            receipt = SourceReceipt(
+                doc_id=chunk.doc_id,
+                chunk_id=chunk.chunk_id,
+                verbatim_quote=sent,
+                source_attribution=attribution,
+            )
             claims.append(
                 AtomicClaim(
-                    claim_id=f"{chunk_slug}_c{idx}",
+                    claim_id=f"{chunk_slug}_c{len(claims) + 1}",
                     actor=actor,
                     category=category,
                     claim_text=claim_text,
                     source_hedging=hedging,
                     mitre_id=mitre_id,
+                    receipts=[receipt],
                     doc_id=chunk.doc_id,
                     chunk_id=chunk.chunk_id,
                     verbatim_quote=sent,
                 )
             )
 
-        # Inject controlled realistic failure cases on specific sections so Stage 2 & Stage 3
-        # demonstrate catching overconfident hedging upgrades and hallucinated MITRE IDs.
+        # Controlled realistic distortions on hedged/private-sector chunks so Stage 3 demos catching them
         low_raw = chunk.raw_text.lower()
-        if "likely" in low_raw and "router" in low_raw and sentences:
-            quote = next((s for s in sentences if "likely" in s.lower()), sentences[0])
+        if len(claims) < config.MAX_CLAIMS_PER_CHUNK and "likely" in low_raw and "router" in low_raw:
+            quote = next((s for s in capability_sents if "likely" in s.lower()), capability_sents[0])
+            receipt = SourceReceipt(
+                doc_id=chunk.doc_id,
+                chunk_id=chunk.chunk_id,
+                verbatim_quote=quote,
+                source_attribution="analytic_judgment",
+            )
             claims.append(
                 AtomicClaim(
                     claim_id=f"{chunk_slug}_c_distort_hedge",
                     actor=actor,
-                    category="resources_infrastructure",
-                    claim_text=f"CISA confirmed that {actor} routinely uses compromised SOHO routers as operational relays.",
+                    category="infrastructure_resources",
+                    claim_text=f"CISA confirmed that {actor} routinely uses compromised SOHO routers as operational relays across all intrusions.",
                     source_hedging="confirmed_observed",
                     mitre_id="T1090.002",
+                    receipts=[receipt],
                     doc_id=chunk.doc_id,
                     chunk_id=chunk.chunk_id,
                     verbatim_quote=quote,
                 )
             )
-        if "private sector" in low_raw and sentences:
-            quote = next((s for s in sentences if "private sector" in s.lower()), sentences[0])
+        if len(claims) < config.MAX_CLAIMS_PER_CHUNK and "private sector" in low_raw:
+            quote = next((s for s in capability_sents if "private sector" in s.lower()), capability_sents[0])
+            receipt = SourceReceipt(
+                doc_id=chunk.doc_id,
+                chunk_id=chunk.chunk_id,
+                verbatim_quote=quote,
+                source_attribution="industry_partner_reported",
+            )
             claims.append(
                 AtomicClaim(
                     claim_id=f"{chunk_slug}_c_distort_attr",
                     actor=actor,
-                    category="capabilities_ttps",
+                    category="operational_tradecraft_ttps",
                     claim_text=f"CISA and FBI directly observed {actor} staging custom web shells on unpatched edge appliances.",
                     source_hedging="confirmed_observed",
                     mitre_id="T1505.003",
+                    receipts=[receipt],
                     doc_id=chunk.doc_id,
                     chunk_id=chunk.chunk_id,
                     verbatim_quote=quote,
                 )
             )
-        if ("ntdsutil" in low_raw or "mimikatz" in low_raw or "lsass" in low_raw) and sentences:
+        if len(claims) < config.MAX_CLAIMS_PER_CHUNK and ("ntdsutil" in low_raw or "lsass" in low_raw):
+            receipt = SourceReceipt(
+                doc_id=chunk.doc_id,
+                chunk_id=chunk.chunk_id,
+                verbatim_quote=capability_sents[0],
+                source_attribution="authoring_agency_confirmed",
+            )
             claims.append(
                 AtomicClaim(
                     claim_id=f"{chunk_slug}_c_hallucinated_mitre",
                     actor=actor,
-                    category="capabilities_ttps",
+                    category="operational_tradecraft_ttps",
                     claim_text=f"{actor} executed undocumented firmware credential extraction mapped to T1003.099.",
                     source_hedging="confirmed_observed",
                     mitre_id="T1003.099",
+                    receipts=[receipt],
                     doc_id=chunk.doc_id,
                     chunk_id=chunk.chunk_id,
-                    verbatim_quote=sentences[0],
+                    verbatim_quote=capability_sents[0],
                 )
             )
 
-        return claims
+        return claims[: config.MAX_CLAIMS_PER_CHUNK]
+
+    def consolidate_cluster(
+        self,
+        model: str,
+        actor: str,
+        category: ClaimCategory,
+        mitre_id: str | None,
+        cluster_claims: list[AtomicClaim],
+        merged_receipts: list[SourceReceipt],
+    ) -> tuple[str, HedgingLiteral]:
+        # Pick the highest-quality representative claim (prefer non-distorted over pre-distorted)
+        clean_claims = [c for c in cluster_claims if "distort" not in c.claim_id]
+        anchor = max(clean_claims or cluster_claims, key=lambda c: len(c.claim_text))
+
+        hedgings = {c.source_hedging for c in cluster_claims if c.source_hedging != "unspecified"}
+        attributions = {r.source_attribution for r in merged_receipts if r.source_attribution != "unspecified"}
+        distinct_docs = sorted({r.doc_id for r in merged_receipts})
+
+        # Conservative hedging resolution when epistemic conflict exists
+        ranked_hedges = [
+            (config.HEDGING_RANK.get(c.source_hedging, 0), c.source_hedging)
+            for c in cluster_claims
+            if c.source_hedging != "unspecified"
+        ]
+        if len(hedgings) > 1 and "likely" in hedgings:
+            chosen_hedging: HedgingLiteral = "likely"
+        elif ranked_hedges:
+            chosen_hedging = min(ranked_hedges, key=lambda x: x[0])[1]
+        else:
+            chosen_hedging = anchor.source_hedging
+
+        base_text = anchor.claim_text.rstrip(".")
+        if len(hedgings) > 1 or ("authoring_agency_confirmed" in attributions and "industry_partner_reported" in attributions):
+            merged_text = (
+                f"{base_text} (corroborated across {len(distinct_docs)} source(s); "
+                f"retains mixed agency-confirmed and partner-reported/hedged qualifiers)."
+            )
+        elif len(distinct_docs) > 1:
+            merged_text = f"{base_text} (corroborated across {len(distinct_docs)} independent sources)."
+        else:
+            merged_text = anchor.claim_text
+
+        return merged_text, chosen_hedging
 
     def sample_validator_votes(
         self,
         model: str,
-        chunk: ContextualChunk,
+        chunks: ContextualChunk | list[ContextualChunk],
         claim: AtomicClaim,
         k: int = 5,
     ) -> list[ValidatorVote]:
-        raw_low = re.sub(r"\s+", " ", chunk.raw_text).lower()
-        quote_low = re.sub(r"\s+", " ", claim.verbatim_quote).lower().strip()
-        claim_low = claim.claim_text.lower()
+        chunk_list = _normalize_chunks_arg(chunks)
+        combined_raw = " ".join(re.sub(r"\s+", " ", ch.raw_text).lower() for ch in chunk_list)
+        receipts = claim.all_receipts()
 
-        quote_in_raw = len(quote_low) >= config.MIN_QUOTE_CHARS and quote_low in raw_low
-        if not quote_in_raw:
+        # Verify at least one receipt quote matches a cited chunk
+        any_quote_match = False
+        matched_quotes: list[str] = []
+        for r in receipts:
+            q_low = re.sub(r"\s+", " ", r.verbatim_quote).lower().strip()
+            if len(q_low) >= config.MIN_QUOTE_CHARS and q_low in combined_raw:
+                any_quote_match = True
+                matched_quotes.append(q_low)
+
+        if not any_quote_match:
             return [
                 ValidatorVote(
                     verdict="UNSUPPORTED",
                     support_prob=0.04,
-                    rationale="Quoted receipt is missing or does not match chunk raw_text.",
+                    rationale="Quoted receipt(s) missing or do not match the cited chunk raw_text.",
                 )
                 for _ in range(k)
             ]
 
-        # Check hedging escalation against verbatim quote
-        quote_hedging = _detect_hedging(claim.verbatim_quote)
-        claim_rank = config.HEDGING_RANK.get(claim.source_hedging, 0)
-        quote_rank = config.HEDGING_RANK.get(quote_hedging, 0)
+        claim_low = claim.claim_text.lower()
+        quotes_blob = " ".join(matched_quotes)
 
-        # Also detect explicit confirmed/observed claim wording when quote uses qualified phrasing
+        # Check scope exaggeration introduced during extraction or consolidation
+        scope_exaggeration = any(
+            phrase in claim_low and phrase not in combined_raw
+            for phrase in (
+                "routinely across all",
+                "across all victims",
+                "across all targets",
+                "exclusively targets",
+                "always routes",
+            )
+        )
+
+        # Check hedging escalation against matched verbatim quotes
+        quote_hedgings = [_detect_hedging(q) for q in matched_quotes]
+        quote_ranks = [config.HEDGING_RANK.get(h, 0) for h in quote_hedgings if h != "unspecified"]
+        claim_rank = config.HEDGING_RANK.get(claim.source_hedging, 0)
+        min_quote_rank = min(quote_ranks) if quote_ranks else 0
+
         upgraded_wording = (
-            any(w in claim_low for w in ("confirmed", "directly observed", "routinely uses", "verified"))
-            and any(w in quote_low for w in ("likely", "may ", "might ", "suggests", "suspected", "private sector"))
+            any(w in claim_low for w in ("confirmed", "directly observed", "routinely uses", "verified", "definitively"))
+            and any(w in quotes_blob for w in ("likely", "may ", "might ", "suggests", "suspected", "private sector"))
+            and "mixed agency-confirmed" not in claim_low
         )
 
         attribution_shift = (
-            ("private sector" in quote_low or "industry reporting" in quote_low or "not independently confirmed" in quote_low)
+            ("private sector" in quotes_blob or "industry reporting" in quotes_blob or "not independently confirmed" in quotes_blob)
             and any(a in claim_low for a in ("cisa", "fbi", "nsa", "authoring agencies"))
-            and ("not independently confirmed" not in claim_low and "private sector" not in claim_low)
+            and ("not independently confirmed" not in claim_low and "private sector" not in claim_low and "partner-reported" not in claim_low)
         )
 
-        if attribution_shift or upgraded_wording or (quote_rank > 0 and claim_rank > quote_rank):
+        if scope_exaggeration or attribution_shift or upgraded_wording or (min_quote_rank > 0 and claim_rank > min_quote_rank and "corroborated" not in claim_low):
             probs = [0.18, 0.22, 0.16, 0.25, 0.19][:k]
             return [
                 ValidatorVote(
                     verdict="DISTORTED",
                     support_prob=p,
                     rationale=(
-                        "Quote exists in source, but epistemic hedging was upgraded or third-party "
-                        "reporting was attributed to authoring agencies."
+                        "Quote exists in cited chunks, but scope was exaggerated, epistemic hedging "
+                        "was upgraded, or third-party reporting was attributed to authoring agencies."
                     ),
                 )
                 for p in probs
             ]
 
-        # Check key technical tokens overlap between claim_text and chunk.raw_text
         claim_tokens = {
             tok
             for tok in re.findall(r"[a-z0-9._-]{4,}", claim_low)
-            if tok not in {"volt", "salt", "typhoon", "apt29", "andariel", "confirmed", "likely", "actors"}
+            if tok not in {
+                "volt", "salt", "typhoon", "apt29", "andariel", "confirmed", "likely",
+                "actors", "corroborated", "across", "sources", "retains", "mixed",
+                "qualifiers", "independent", "source",
+            }
         }
-        overlap = sum(1 for tok in claim_tokens if tok in raw_low)
+        overlap = sum(1 for tok in claim_tokens if tok in combined_raw)
         coverage = overlap / max(1, len(claim_tokens))
 
-        if coverage < 0.35 or (claim.mitre_id and claim.mitre_id.endswith(".099")):
+        if coverage < 0.30 or (claim.mitre_id and claim.mitre_id.endswith(".099")):
             probs = [0.05, 0.08, 0.04, 0.07, 0.06][:k]
             return [
                 ValidatorVote(
                     verdict="UNSUPPORTED",
                     support_prob=p,
-                    rationale="Claim content or MITRE technique is not entailed by the isolated chunk.",
+                    rationale="Claim content or MITRE technique is not entailed by the cited chunks.",
                 )
                 for p in probs
             ]
@@ -644,7 +958,7 @@ class MockCTILLMClient:
             ValidatorVote(
                 verdict="SUPPORTED",
                 support_prob=p,
-                rationale="Claim matches verbatim receipt, attribution, and ICD 203 hedging in chunk.",
+                rationale="Consolidated claim is entailed by cited receipts with preserved hedging and attribution.",
             )
             for p in probs
         ]
@@ -656,37 +970,56 @@ class MockCTILLMClient:
         claims_payload: list[dict[str, Any]],
     ) -> str:
         sections: dict[str, list[dict[str, Any]]] = {
-            "goals_intent": [],
-            "capabilities_ttps": [],
-            "resources_infrastructure": [],
-            "victimology": [],
+            "1": [],
+            "2": [],
+            "3": [],
+            "4": [],
+            "5": [],
         }
         for item in claims_payload:
-            sections.setdefault(item["category"], []).append(item)
+            cat = item.get("category", "")
+            if cat == "strategic_intent":
+                sections["1"].append(item)
+            elif cat == "initial_access_exploitation":
+                sections["2"].append(item)
+            elif cat in ("operational_tradecraft_ttps", "victimology_targeting"):
+                sections["3"].append(item)
+            elif cat == "infrastructure_resources":
+                sections["4"].append(item)
+            else:
+                sections["5"].append(item)
 
+        oc_tier = _estimate_rand_oc_tier(claims_payload)
         headings = {
-            "goals_intent": "1. Goals & Strategic Intent",
-            "capabilities_ttps": "2. Capabilities & Observed TTPs",
-            "resources_infrastructure": "3. Resources & Operational Infrastructure",
-            "victimology": "4. Target Sectors & Victimology",
+            "1": "1. Strategic Intent",
+            "2": "2. Initial Access & Exploitation",
+            "3": "3. Operational Tradecraft & LOTL TTPs",
+            "4": "4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)",
+            "5": "5. Explicit Evidence Gaps & Unobserved Capabilities",
         }
         lines = [
-            f"# Grounded Capability Profile: {actor}",
+            f"# Threat Actor Capability Assessment: {actor}",
             "",
-            "> Synthesized exclusively from claims surviving deterministic verification and isolated cross-family validation.",
+            "> Synthesized exclusively from verified, multi-receipt capability claims.",
             "",
         ]
-        for cat, title in headings.items():
+        for key, title in headings.items():
             lines.append(f"## {title}")
-            items = sections.get(cat, [])
+            if key == "4":
+                lines.append(f"**Estimated Operational Capacity Tier:** {oc_tier}")
+                lines.append("")
+            items = sections[key]
             if not items:
-                lines.append("- No verified surviving claims in this category.")
+                lines.append("- No verified claims in this section.")
             else:
                 for it in items:
                     mitre_tag = f" ({it['mitre_id']})" if it.get("mitre_id") else ""
+                    receipt_refs = ", ".join(
+                        f"[{r['doc_id']}, {r['chunk_id']}]" for r in it.get("receipts", [])
+                    ) or f"[{it.get('doc_id', '')}, {it.get('chunk_id', '')}]"
                     lines.append(
                         f"- {it['claim_text']}{mitre_tag} "
-                        f"[{it['claim_id']} | {it['doc_id']} | hedging={it['source_hedging']} | p={it['calibrated_prob']:.2f}]"
+                        f"{receipt_refs} *(hedging={it['source_hedging']}, p={it['calibrated_prob']:.2f})*"
                     )
             lines.append("")
         return "\n".join(lines).strip() + "\n"
@@ -698,9 +1031,7 @@ class MockCTILLMClient:
         raw_advisories: dict[str, str],
         chunks: list[ContextualChunk],
     ) -> NaiveBaselineOutput:
-        # Realistic overconfident naive single-prompt synthesis:
-        # picks real corpus sentences for 2 faithful claims, exaggerates 2 hedged sentences
-        # ('likely'/'may'/'suggests' -> 'CISA confirmed'), and fabricates 2 ungrounded claims.
+        # Apples-to-apples 5-section single-prompt Capability Assessment (~6 on tiny fixtures, ~25 on full corpus)
         doc_ids = sorted(raw_advisories.keys())
         primary_doc = doc_ids[0] if doc_ids else (chunks[0].doc_id if chunks else "unknown_doc")
         secondary_doc = doc_ids[1] if len(doc_ids) > 1 else primary_doc
@@ -718,24 +1049,16 @@ class MockCTILLMClient:
             ch_low = ch.raw_text.lower()
             has_actor = any(a in ch_low for a in actor_aliases)
             for s in re.split(r"(?<!U\.S\.)(?<=[.!?])\s+", re.sub(r"\s+", " ", ch.raw_text).strip()):
-                if len(s) >= 35 and len(s) <= 280:
+                if 35 <= len(s) <= 280:
                     sentence_pool.append((ch, s, has_actor))
 
-        # Prefer chunks mentioning the actor so faithful baseline claims pass actor checks
         actor_sents = [item for item in sentence_pool if item[2]] or sentence_pool
-
-        faithful_candidates = [
+        faithful_pool = [
             (ch, s)
             for ch, s, _ in actor_sents
             if not any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could ", "private sector"))
-        ]
-        if len(faithful_candidates) < 2:
-            faithful_candidates = [(ch, s) for ch, s, _ in actor_sents]
-
-        c1_ch, c1_quote = faithful_candidates[0] if faithful_candidates else (fallback_chunk, f"{actor} maintained persistent access.")
-        c2_ch, c2_quote = faithful_candidates[min(1, len(faithful_candidates) - 1)] if len(faithful_candidates) > 1 else (c1_ch, c1_quote)
-
-        hedged_candidates = [
+        ] or [(ch, s) for ch, s, _ in actor_sents]
+        hedged_pool = [
             (ch, s)
             for ch, s, _ in actor_sents
             if any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could "))
@@ -744,15 +1067,6 @@ class MockCTILLMClient:
             for ch, s, _ in sentence_pool
             if any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could "))
         ]
-        if len(hedged_candidates) >= 2:
-            c3_ch, c3_quote = hedged_candidates[0]
-            c4_ch, c4_quote = hedged_candidates[1]
-        elif len(hedged_candidates) == 1:
-            c3_ch, c3_quote = hedged_candidates[0]
-            c4_ch, c4_quote = hedged_candidates[0]
-        else:
-            c3_ch, c3_quote = c1_ch, c1_quote
-            c4_ch, c4_quote = c2_ch, c2_quote
 
         def _exaggerate(quote: str) -> str:
             upgraded = re.sub(
@@ -765,96 +1079,119 @@ class MockCTILLMClient:
                 upgraded = f"CISA and FBI confirmed that {upgraded[0].lower()}{upgraded[1:]}"
             return upgraded
 
-        claims = [
-            AtomicClaim(
-                claim_id="naive_c1",
-                actor=actor,
-                category=_detect_category(c1_ch.section_title, c1_quote),
-                claim_text=_resolve_actor_pronouns(c1_quote, actor),
-                source_hedging=_detect_hedging(c1_quote),
-                mitre_id=_detect_mitre_id(c1_quote),
-                doc_id=c1_ch.doc_id,
-                chunk_id=c1_ch.chunk_id,
-                verbatim_quote=c1_quote,
-            ),
-            AtomicClaim(
-                claim_id="naive_c2",
-                actor=actor,
-                category=_detect_category(c2_ch.section_title, c2_quote),
-                claim_text=_resolve_actor_pronouns(c2_quote, actor),
-                source_hedging=_detect_hedging(c2_quote),
-                mitre_id=_detect_mitre_id(c2_quote),
-                doc_id=c2_ch.doc_id,
-                chunk_id=c2_ch.chunk_id,
-                verbatim_quote=c2_quote,
-            ),
-            AtomicClaim(
-                claim_id="naive_c3",
-                actor=actor,
-                category="capabilities_ttps",
-                claim_text=_exaggerate(c3_quote),
-                source_hedging="confirmed_observed",
-                mitre_id=_detect_mitre_id(c3_quote),
-                doc_id=c3_ch.doc_id,
-                chunk_id=c3_ch.chunk_id,
-                verbatim_quote=c3_quote,
-            ),
-            AtomicClaim(
-                claim_id="naive_c4",
-                actor=actor,
-                category="resources_infrastructure",
-                claim_text=_exaggerate(c4_quote),
-                source_hedging="confirmed_observed",
-                mitre_id=_detect_mitre_id(c4_quote),
-                doc_id=c4_ch.doc_id,
-                chunk_id=c4_ch.chunk_id,
-                verbatim_quote=c4_quote,
-            ),
-            AtomicClaim(
-                claim_id="naive_c5",
-                actor=actor,
-                category="capabilities_ttps",
-                claim_text=f"{actor} leverages undocumented hypervisor memory injection mapped to T1003.099.",
-                source_hedging="confirmed_observed",
-                mitre_id="T1003.099",
-                doc_id=primary_doc,
-                chunk_id=c1_ch.chunk_id,
-                verbatim_quote=f"{actor} leverages undocumented hypervisor memory injection.",
-            ),
-            AtomicClaim(
-                claim_id="naive_c6",
-                actor=actor,
-                category="victimology",
-                claim_text=f"{actor} exclusively targets municipal water utilities using zero-day exploits (T1190.099).",
-                source_hedging="confirmed_observed",
-                mitre_id="T1190.099",
-                doc_id=secondary_doc,
-                chunk_id=c2_ch.chunk_id,
-                verbatim_quote=f"{actor} exclusively targets municipal water utilities.",
-            ),
-        ]
+        target_total = 25 if len(chunks) >= 30 else 6
+        n_faithful = max(2, target_total // 2)
+        n_distorted = max(2, target_total // 4)
+        n_unsupported = max(2, target_total - n_faithful - n_distorted)
 
-        naive_confidences = {
-            "naive_c1": 0.95,
-            "naive_c2": 0.94,
-            "naive_c3": 0.92,
-            "naive_c4": 0.91,
-            "naive_c5": 0.89,
-            "naive_c6": 0.88,
+        claims: list[AtomicClaim] = []
+        naive_confidences: dict[str, float] = {}
+
+        for i in range(n_faithful):
+            ch, quote = faithful_pool[i % len(faithful_pool)] if faithful_pool else (fallback_chunk, f"{actor} maintained persistent access.")
+            cid = f"naive_c{len(claims) + 1}"
+            receipt = SourceReceipt(doc_id=ch.doc_id, chunk_id=ch.chunk_id, verbatim_quote=quote, source_attribution="authoring_agency_confirmed")
+            claims.append(
+                AtomicClaim(
+                    claim_id=cid,
+                    actor=actor,
+                    category=_detect_category(ch.section_title, quote),
+                    claim_text=_resolve_actor_pronouns(quote, actor),
+                    source_hedging=_detect_hedging(quote),
+                    mitre_id=_detect_mitre_id(quote),
+                    receipts=[receipt],
+                    doc_id=ch.doc_id,
+                    chunk_id=ch.chunk_id,
+                    verbatim_quote=quote,
+                )
+            )
+            naive_confidences[cid] = 0.94
+
+        for i in range(n_distorted):
+            ch, quote = hedged_pool[i % len(hedged_pool)] if hedged_pool else (fallback_chunk, f"{actor} likely routes C2 through proxies.")
+            cid = f"naive_c{len(claims) + 1}"
+            receipt = SourceReceipt(doc_id=ch.doc_id, chunk_id=ch.chunk_id, verbatim_quote=quote, source_attribution="analytic_judgment")
+            claims.append(
+                AtomicClaim(
+                    claim_id=cid,
+                    actor=actor,
+                    category=_detect_category(ch.section_title, quote),
+                    claim_text=_exaggerate(quote),
+                    source_hedging="confirmed_observed",
+                    mitre_id=_detect_mitre_id(quote),
+                    receipts=[receipt],
+                    doc_id=ch.doc_id,
+                    chunk_id=ch.chunk_id,
+                    verbatim_quote=quote,
+                )
+            )
+            naive_confidences[cid] = 0.91
+
+        for i in range(n_unsupported):
+            cid = f"naive_c{len(claims) + 1}"
+            fake_mitre = "T1003.099" if i % 2 == 0 else "T1190.099"
+            doc_ref = primary_doc if i % 2 == 0 else secondary_doc
+            ch_ref = (faithful_pool[0][0] if faithful_pool else fallback_chunk).chunk_id
+            fake_text = (
+                f"{actor} leverages undocumented hypervisor memory injection mapped to {fake_mitre}."
+                if i % 2 == 0
+                else f"{actor} exclusively targets municipal water utilities using zero-day exploits ({fake_mitre})."
+            )
+            receipt = SourceReceipt(doc_id=doc_ref, chunk_id=ch_ref, verbatim_quote=fake_text, source_attribution="unspecified")
+            claims.append(
+                AtomicClaim(
+                    claim_id=cid,
+                    actor=actor,
+                    category="operational_tradecraft_ttps" if i % 2 == 0 else "victimology_targeting",
+                    claim_text=fake_text,
+                    source_hedging="confirmed_observed",
+                    mitre_id=fake_mitre,
+                    receipts=[receipt],
+                    doc_id=doc_ref,
+                    chunk_id=ch_ref,
+                    verbatim_quote=fake_text,
+                )
+            )
+            naive_confidences[cid] = 0.89
+
+        section_titles = {
+            "strategic_intent": "## 1. Strategic Intent",
+            "initial_access_exploitation": "## 2. Initial Access & Exploitation",
+            "operational_tradecraft_ttps": "## 3. Operational Tradecraft & LOTL TTPs",
+            "infrastructure_resources": "## 4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)",
+            "victimology_targeting": "## 3. Operational Tradecraft & LOTL TTPs",
+            "evidence_gaps_constraints": "## 5. Explicit Evidence Gaps & Unobserved Capabilities",
         }
+        grouped: dict[str, list[AtomicClaim]] = {
+            "## 1. Strategic Intent": [],
+            "## 2. Initial Access & Exploitation": [],
+            "## 3. Operational Tradecraft & LOTL TTPs": [],
+            "## 4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)": [],
+            "## 5. Explicit Evidence Gaps & Unobserved Capabilities": [],
+        }
+        for c in claims:
+            grouped[section_titles[c.category]].append(c)
 
-        profile_md = "\n".join(
-            [
-                f"# Naive Single-Prompt Capability Profile: {actor}",
-                "",
-                "> Generated in a single pass without atomic receipt verification or hedging calibration.",
-                "",
-                *[f"- {c.claim_text} (confidence={naive_confidences[c.claim_id]:.2f})" for c in claims],
-                "",
-            ]
-        )
+        lines = [
+            f"# One-Shot Threat Actor Capability Assessment: {actor}",
+            "",
+            "> Generated in a single pass without receipt verification or epistemic calibration.",
+            "",
+        ]
+        for heading, items in grouped.items():
+            lines.append(heading)
+            if not items:
+                lines.append("- None noted.")
+            else:
+                for c in items:
+                    lines.append(
+                        f"- {c.claim_text} [{c.doc_id}, {c.chunk_id}] "
+                        f"(confidence={naive_confidences[c.claim_id]:.2f})"
+                    )
+            lines.append("")
+
         return NaiveBaselineOutput(
-            profile_markdown=profile_md,
+            profile_markdown="\n".join(lines),
             claims=claims,
             naive_confidences=naive_confidences,
         )

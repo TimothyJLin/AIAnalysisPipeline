@@ -14,8 +14,13 @@ from corpus import doc_attribution
 from llm_client import LLMBackend, get_llm_backend
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text
-from stage1_extract import extract_all_claims
-from stage2_deterministic import MitreStixIndex, run_deterministic_checks
+from stage1_extract import extract_all_claims_with_stats
+from stage2_deterministic import (
+    MitreStixIndex,
+    audit_and_prune_claim_receipts,
+    run_deterministic_checks,
+)
+from stage2_5_consolidate import consolidate_claims
 from stage3_validate import BaseValidator, OpenWeightValidator, ZeroShotAPIValidator
 from stage4_synthesize import (
     filter_surviving_claims,
@@ -108,26 +113,43 @@ def run_grounded(
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
     print(f"  -> Produced {len(chunks)} ContextualChunks.")
 
-    print(f"[Stage 1] Extracting atomic claims for '{actor}' ({config.GENERATOR_MODEL}) ...")
-    claims = extract_all_claims(chunks=chunks, actor=actor, llm=llm)
-    print(f"  -> Extracted {len(claims)} AtomicClaims.")
-
-    print("[Stage 2] Running deterministic quote fuzzy-match, MITRE STIX, and actor checks ...")
-    mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
-    det_details = run_deterministic_checks(
-        claims, chunks_by_id, mitre_index, attribution_by_doc=doc_attribution(input_dir)
+    print(f"[Stage 1] Extracting analytical capability claims for '{actor}' ({config.GENERATOR_MODEL}) ...")
+    raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor, llm=llm)
+    print(
+        f"  -> Skipped {extract_stats['skipped_chunks']}/{extract_stats['total_chunks']} non-capability chunks; "
+        f"extracted {len(raw_claims)} raw claims."
     )
-    det_pass_count = sum(1 for d in det_details.values() if d.deterministic_pass)
-    print(f"  -> Deterministic pass: {det_pass_count}/{len(claims)}.")
+
+    print("[Stage 2] Auditing every SourceReceipt (quote >=92%, MITRE STIX, actor check) ...")
+    mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+    attribution = doc_attribution(input_dir)
+    pruned_claims = []
+    raw_det_details = {}
+    for c in raw_claims:
+        pruned_c, det = audit_and_prune_claim_receipts(c, chunks_by_id, mitre_index, attribution)
+        pruned_claims.append(pruned_c)
+        raw_det_details[pruned_c.claim_id] = det
+    det_pass_count = sum(1 for d in raw_det_details.values() if d.deterministic_pass)
+    print(f"  -> Deterministic pass: {det_pass_count}/{len(pruned_claims)}.")
+
+    print("[Stage 2.5] Consolidating surviving claims across chunks into dossier-grade capabilities ...")
+    claims = consolidate_claims(
+        claims=pruned_claims,
+        det_details=raw_det_details,
+        actor=actor,
+        llm=llm,
+    )
+    det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index, attribution)
+    print(f"  -> Consolidated into {len(claims)} multi-receipt capability claims.")
 
     print(
-        f"[Stage 3] Validating isolated claims via {validator_kind} validator "
+        f"[Stage 3] Validating isolated consolidated claims via {validator_kind} validator "
         f"({config.VALIDATOR_MODEL}) ..."
     )
     validator = _select_validator(validator_kind, llm)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
-    print("[Stage 4] Filtering surviving claims and synthesizing Grounded Capability Profile ...")
+    print("[Stage 4] Filtering surviving claims and synthesizing 5-section Capability Assessment ...")
     surviving = filter_surviving_claims(claims, validations)
     profile_md = synthesize_grounded_profile(actor=actor, surviving_pairs=surviving, llm=llm)
 
@@ -139,6 +161,11 @@ def run_grounded(
         mode="grounded",
         actor=actor,
         **_run_metadata(llm, input_dir),
+        total_chunks=extract_stats["total_chunks"],
+        skipped_chunks=extract_stats["skipped_chunks"],
+        raw_claims_count=len(raw_claims),
+        post_stage2_claims_count=det_pass_count,
+        consolidated_claims_count=len(claims),
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,

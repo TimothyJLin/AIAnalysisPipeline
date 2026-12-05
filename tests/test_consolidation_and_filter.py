@@ -1,0 +1,256 @@
+"""Tests for Stage 1 'So-What?' filtering, multi-receipt pruning, Stage 2.5 consolidation, and 5-section synthesis."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import config
+from llm_client import MockCTILLMClient
+from schemas import AtomicClaim, ContextualChunk, DeterministicCheckDetail, SourceReceipt
+from stage1_extract import extract_claims_from_chunk, is_non_capability_chunk
+from stage2_deterministic import (
+    MitreStixIndex,
+    audit_and_prune_claim_receipts,
+    build_seed_stix_bundle,
+)
+from stage2_5_consolidate import consolidate_claims
+from stage3_validate import ZeroShotAPIValidator
+from stage4_synthesize import synthesize_grounded_profile
+
+
+def test_source_receipt_and_legacy_category_coercion() -> None:
+    legacy = AtomicClaim(
+        claim_id="leg_1",
+        actor="Volt Typhoon",
+        category="capabilities_ttps",  # type: ignore[arg-type]
+        claim_text="Volt Typhoon uses ntdsutil.exe.",
+        source_hedging="confirmed_observed",
+        mitre_id="T1003.003",
+        doc_id="doc1",
+        chunk_id="doc1__chunk_01",
+        verbatim_quote="Volt Typhoon invoked ntdsutil.exe to dump NTDS.dit.",
+    )
+    assert legacy.category == "operational_tradecraft_ttps"
+    assert len(legacy.receipts) == 1
+    assert legacy.primary_quote == "Volt Typhoon invoked ntdsutil.exe to dump NTDS.dit."
+
+
+def test_stage1_skips_boilerplate_mitigations_iocs_and_enforces_cap() -> None:
+    llm = MockCTILLMClient()
+
+    mitigation_chunk = ContextualChunk(
+        doc_id="s02",
+        chunk_id="s02__chunk_01",
+        section_title="Mitigations and Patching Recommendations",
+        situating_header="Defensive recommendations.",
+        raw_text=(
+            "Organizations should apply patches immediately and enable MFA across all accounts. "
+            "Network defenders should implement network segmentation and review firewall logs weekly."
+        ),
+    )
+    assert is_non_capability_chunk(mitigation_chunk, "Salt Typhoon")[0] is True
+    assert extract_claims_from_chunk(mitigation_chunk, "Salt Typhoon", llm) == []
+
+    ioc_chunk = ContextualChunk(
+        doc_id="s05",
+        chunk_id="s05__chunk_09",
+        section_title="Indicators of Compromise (IoCs)",
+        situating_header="IoC table.",
+        raw_text=(
+            "192.0.2.10 198.51.100.25 203.0.113.42 "
+            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef "
+            "cafebabecafebabecafebabecafebabecafebabecafebabecafebabecafebabe"
+        ),
+    )
+    assert is_non_capability_chunk(ioc_chunk, "Salt Typhoon")[0] is True
+
+    cap_chunk = ContextualChunk(
+        doc_id="s01",
+        chunk_id="s01__chunk_02",
+        section_title="Operational Tradecraft",
+        situating_header="Salt Typhoon TTPs.",
+        raw_text=(
+            "Salt Typhoon exploited Ivanti Connect Secure CVE-2024-21887 (T1190). "
+            "The actors modified router ACLs and disabled logging (T1070.001). "
+            "The actors likely route C2 traffic through compromised VPS servers (T1090). "
+            "Confirmed victims include telecommunications providers in North America."
+        ),
+    )
+    assert is_non_capability_chunk(cap_chunk, "Salt Typhoon")[0] is False
+    extracted = extract_claims_from_chunk(cap_chunk, "Salt Typhoon", llm)
+    assert 1 <= len(extracted) <= config.MAX_CLAIMS_PER_CHUNK
+
+
+def test_stage2_pruning_and_stage2_5_consolidation_range(tmp_path: Path) -> None:
+    stix_path = tmp_path / "seed.json"
+    stix_path.write_text(json.dumps(build_seed_stix_bundle()), encoding="utf-8")
+    idx = MitreStixIndex(stix_path, allow_seed=True)
+
+    c1 = ContextualChunk(
+        doc_id="s01",
+        chunk_id="s01__c1",
+        section_title="Tradecraft",
+        situating_header="Salt Typhoon",
+        raw_text="Salt Typhoon used STOWAWAY multi-hop proxy tools for C2 relays across compromised routers.",
+    )
+    c2 = ContextualChunk(
+        doc_id="s06",
+        chunk_id="s06__c1",
+        section_title="Infrastructure",
+        situating_header="Salt Typhoon",
+        raw_text="Private sector reporting suggests Salt Typhoon may leverage STOWAWAY proxies for C2 traffic.",
+    )
+    chunks_by_id = {"s01__c1": c1, "s06__c1": c2}
+
+    multi_claim = AtomicClaim(
+        claim_id="m1",
+        actor="Salt Typhoon",
+        category="infrastructure_resources",
+        claim_text="Salt Typhoon uses STOWAWAY proxies for multi-hop C2.",
+        source_hedging="likely",
+        mitre_id="T1090",
+        receipts=[
+            SourceReceipt(
+                doc_id="s01",
+                chunk_id="s01__c1",
+                verbatim_quote="Salt Typhoon used STOWAWAY multi-hop proxy tools for C2 relays",
+                source_attribution="authoring_agency_confirmed",
+            ),
+            SourceReceipt(
+                doc_id="s06",
+                chunk_id="s06__c1",
+                verbatim_quote="completely fabricated non-existent quote from nowhere",
+                source_attribution="industry_partner_reported",
+            ),
+        ],
+    )
+    pruned, det = audit_and_prune_claim_receipts(
+        multi_claim, chunks_by_id, idx, {"s01": "explicit", "s06": "explicit"}
+    )
+    assert det.deterministic_pass is True
+    assert det.valid_receipt_count == 1
+    assert len(pruned.all_receipts()) == 1
+
+    # Build 60 diverse surviving claims and confirm Stage 2.5 consolidates into [25, 40]
+    cats = [
+        "strategic_intent",
+        "initial_access_exploitation",
+        "operational_tradecraft_ttps",
+        "infrastructure_resources",
+        "victimology_targeting",
+        "evidence_gaps_constraints",
+    ]
+    mitres = [None, "T1190", "T1078", "T1090", "T1070.001", None]
+    synthetic_claims: list[AtomicClaim] = []
+    synthetic_det: dict[str, DeterministicCheckDetail] = {}
+    for i in range(60):
+        cat = cats[i % len(cats)]
+        mid = mitres[i % len(mitres)]
+        doc_id = "s01" if i % 2 == 0 else "s06"
+        cid = f"raw_{i:02d}"
+        hedging = "confirmed_observed" if i % 3 != 0 else "likely"
+        attrib = "authoring_agency_confirmed" if i % 2 == 0 else "industry_partner_reported"
+        quote = f"Salt Typhoon demonstrated capability pattern number {i} in {cat} activity."
+        synthetic_claims.append(
+            AtomicClaim(
+                claim_id=cid,
+                actor="Salt Typhoon",
+                category=cat,  # type: ignore[arg-type]
+                claim_text=f"Salt Typhoon executes capability {i} within {cat} operations.",
+                source_hedging=hedging,  # type: ignore[arg-type]
+                mitre_id=mid,
+                receipts=[
+                    SourceReceipt(
+                        doc_id=doc_id,
+                        chunk_id=f"{doc_id}__chunk_{i:02d}",
+                        verbatim_quote=quote,
+                        source_attribution=attrib,  # type: ignore[arg-type]
+                    )
+                ],
+            )
+        )
+        synthetic_det[cid] = DeterministicCheckDetail(
+            claim_id=cid,
+            quote_partial_ratio=100.0,
+            quote_pass=True,
+            mitre_valid=True,
+            actor_alias_pass=True,
+            deterministic_pass=True,
+            valid_receipt_count=1,
+            total_receipt_count=1,
+        )
+
+    consolidated = consolidate_claims(
+        claims=synthetic_claims,
+        det_details=synthetic_det,
+        actor="Salt Typhoon",
+        llm=MockCTILLMClient(),
+    )
+    assert config.CONSOLIDATED_MIN_CLAIMS <= len(consolidated) <= config.CONSOLIDATED_MAX_CLAIMS
+    assert all(1 <= len(c.all_receipts()) <= config.MAX_RECEIPTS_PER_CLAIM for c in consolidated)
+
+
+def test_stage3_catches_consolidation_scope_exaggeration_and_stage4_five_sections() -> None:
+    llm = MockCTILLMClient()
+    validator = ZeroShotAPIValidator(llm=llm)
+
+    ch1 = ContextualChunk(
+        doc_id="s01",
+        chunk_id="s01__c1",
+        section_title="Exploitation",
+        situating_header="Salt Typhoon",
+        raw_text="Salt Typhoon exploited CVE-2023-20198 in observed router intrusions.",
+    )
+    ch2 = ContextualChunk(
+        doc_id="s06",
+        chunk_id="s06__c2",
+        section_title="Analysis",
+        situating_header="Salt Typhoon",
+        raw_text="In one compromise, Salt Typhoon modified ACL configurations on a Cisco device.",
+    )
+    exaggerated = AtomicClaim(
+        claim_id="cap_exag",
+        actor="Salt Typhoon",
+        category="initial_access_exploitation",
+        claim_text="Salt Typhoon routinely across all victims exploits CVE-2023-20198 and modifies ACLs.",
+        source_hedging="confirmed_observed",
+        mitre_id="T1190",
+        receipts=[
+            SourceReceipt(doc_id="s01", chunk_id="s01__c1", verbatim_quote="Salt Typhoon exploited CVE-2023-20198 in observed router intrusions."),
+            SourceReceipt(doc_id="s06", chunk_id="s06__c2", verbatim_quote="In one compromise, Salt Typhoon modified ACL configurations on a Cisco device."),
+        ],
+    )
+    det = DeterministicCheckDetail(
+        claim_id="cap_exag",
+        quote_partial_ratio=100.0,
+        quote_pass=True,
+        mitre_valid=True,
+        actor_alias_pass=True,
+        deterministic_pass=True,
+        valid_receipt_count=2,
+        total_receipt_count=2,
+    )
+    res = validator.validate_consolidated_claim([ch1, ch2], exaggerated, det)
+    assert res.verdict == "DISTORTED"
+
+    # Verify 5-section executive synthesis structure
+    clean_claim = exaggerated.model_copy(
+        update={
+            "claim_id": "cap_clean",
+            "claim_text": "Salt Typhoon exploited CVE-2023-20198 and modified router ACL configurations.",
+        }
+    )
+    clean_res = validator.validate_consolidated_claim([ch1, ch2], clean_claim, det)
+    assert clean_res.verdict == "SUPPORTED"
+    md = synthesize_grounded_profile("Salt Typhoon", [(clean_claim, clean_res)], llm)
+    for heading in (
+        "## 1. Strategic Intent",
+        "## 2. Initial Access & Exploitation",
+        "## 3. Operational Tradecraft & LOTL TTPs",
+        "## 4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)",
+        "## 5. Explicit Evidence Gaps & Unobserved Capabilities",
+    ):
+        assert heading in md
+    assert "[s01, s01__c1]" in md
+    assert "[s06, s06__c2]" in md

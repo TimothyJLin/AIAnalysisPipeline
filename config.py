@@ -45,6 +45,12 @@ SURVIVAL_PROB_THRESHOLD = 0.70
 MAX_CHUNK_CHARS = 2200
 ECE_NUM_BINS = 10
 
+# Extraction & Cross-Chunk Consolidation Limits
+MAX_CLAIMS_PER_CHUNK = 3
+CONSOLIDATED_MIN_CLAIMS = 25
+CONSOLIDATED_MAX_CLAIMS = 40
+MAX_RECEIPTS_PER_CLAIM = 3
+
 
 class ICD203Hedging(str, Enum):
     """Analytic confidence & likelihood terms aligned with ICD 203."""

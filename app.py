@@ -22,10 +22,15 @@ import config
 from corpus import corpus_files, doc_attribution
 from llm_client import MockCTILLMClient, get_llm_backend, has_live_api_keys
 from run_pipeline import run_baseline, run_grounded
-from schemas import PipelineRunBundle, VerdictLiteral
+from schemas import AtomicClaim, PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text, strip_html_to_plain_text
-from stage1_extract import extract_all_claims
-from stage2_deterministic import MitreStixIndex, run_deterministic_checks
+from stage1_extract import extract_all_claims_with_stats
+from stage2_deterministic import (
+    MitreStixIndex,
+    audit_and_prune_claim_receipts,
+    run_deterministic_checks,
+)
+from stage2_5_consolidate import consolidate_claims
 from stage3_validate import OpenWeightValidator, ZeroShotAPIValidator
 from stage4_synthesize import (
     filter_surviving_claims,
@@ -163,6 +168,18 @@ def _render_flow_arrow(label: str = "") -> None:
     )
 
 
+def _format_all_receipts_cell(claim: AtomicClaim) -> str:
+    """Format all SourceReceipts attached to a claim for compact table display."""
+    receipts = claim.all_receipts()
+    if not receipts:
+        return f"[{claim.doc_id}] \"{claim.verbatim_quote}\""
+    parts = [
+        f"[{r.doc_id}, {r.chunk_id} | {r.source_attribution}] \"{r.verbatim_quote}\""
+        for r in receipts
+    ]
+    return " • ".join(parts)
+
+
 def _build_comparison_table_df(
     bundle: PipelineRunBundle,
     only_surviving: bool,
@@ -184,7 +201,7 @@ def _build_comparison_table_df(
         rows.append(
             {
                 "Claim": claim.claim_text,
-                "Source / Quote": f"[{claim.doc_id}] \"{claim.verbatim_quote}\"",
+                "Source / Quote": _format_all_receipts_cell(claim),
                 "Probability True": int(round(prob_val * 100)),
             }
         )
@@ -238,7 +255,9 @@ def ensure_default_cached_bundles() -> tuple[PipelineRunBundle | None, PipelineR
     """Ensure grounded and baseline cached bundles exist on disk (bootstrapping mock smoke cache if missing)."""
     grounded = _get_bundle_from_disk("grounded")
     baseline = _get_bundle_from_disk("baseline")
-    if grounded is not None and baseline is not None:
+    needs_grounded = grounded is None or (grounded.consolidated_claims_count == 0 and len(grounded.claims) > 45)
+    needs_baseline = baseline is None
+    if not needs_grounded and not needs_baseline:
         return grounded, baseline
 
     source_dir = (
@@ -248,11 +267,11 @@ def ensure_default_cached_bundles() -> tuple[PipelineRunBundle | None, PipelineR
     )
     with st.spinner(f"Initializing cached {config.TARGET_TEST_ACTOR} demo bundles on first launch..."):
         mock_llm = MockCTILLMClient()
-        if grounded is None:
+        if needs_grounded:
             run_grounded(actor=config.TARGET_TEST_ACTOR, input_dir=source_dir, llm=mock_llm)
             load_cached_bundle_dict.clear()
             load_cached_csv_rows.clear()
-        if baseline is None:
+        if needs_baseline:
             run_baseline(actor=config.TARGET_TEST_ACTOR, input_dir=source_dir, llm=mock_llm)
             load_cached_bundle_dict.clear()
             load_cached_csv_rows.clear()
@@ -304,6 +323,8 @@ def _save_annotation_rows_to_csv(rows: list[dict[str, str]], csv_path: Path) -> 
         "mitre_id",
         "claim_text",
         "verbatim_quote",
+        "receipt_count",
+        "all_receipts_json",
         "deterministic_pass",
         "validator_verdict",
         "predicted_prob",
@@ -343,7 +364,21 @@ def _run_grounded_and_baseline_pair(
 
     chunks = ingest_directory(advisory_dir, llm)
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
-    claims = extract_all_claims(chunks=chunks, actor=actor, llm=llm)
+    raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor, llm=llm)
+    pruned_claims = []
+    raw_det_details = {}
+    for c in raw_claims:
+        pruned_c, det = audit_and_prune_claim_receipts(c, chunks_by_id, mitre_index, attribution)
+        pruned_claims.append(pruned_c)
+        raw_det_details[pruned_c.claim_id] = det
+    det_pass_count = sum(1 for d in raw_det_details.values() if d.deterministic_pass)
+
+    claims = consolidate_claims(
+        claims=pruned_claims,
+        det_details=raw_det_details,
+        actor=actor,
+        llm=llm,
+    )
     det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index, attribution)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
     surviving = filter_surviving_claims(claims, validations)
@@ -352,6 +387,11 @@ def _run_grounded_and_baseline_pair(
     grounded_bundle = PipelineRunBundle(
         mode="grounded",
         actor=actor,
+        total_chunks=extract_stats["total_chunks"],
+        skipped_chunks=extract_stats["skipped_chunks"],
+        raw_claims_count=len(raw_claims),
+        post_stage2_claims_count=det_pass_count,
+        consolidated_claims_count=len(claims),
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -529,6 +569,18 @@ with tab_walkthrough:
 
         st.subheader("2. Step-by-Step Pipeline Flowchart")
 
+        # 5-step Funnel Metrics
+        total_chunks = walk_grounded.total_chunks or len(walk_grounded.chunks)
+        skipped_chunks = walk_grounded.skipped_chunks
+        raw_claims_n = walk_grounded.raw_claims_count or len(walk_grounded.claims)
+        consolidated_n = walk_grounded.consolidated_claims_count or len(walk_grounded.claims)
+        fn1, fn2, fn3, fn4, fn5 = st.columns(5)
+        fn1.metric("Raw Chunks", total_chunks)
+        fn2.metric("Chunks Skipped", skipped_chunks, help="Boilerplate, disclaimers, mitigations, IoCs, other actors")
+        fn3.metric("Raw Claims (0-3/chunk)", raw_claims_n)
+        fn4.metric("Consolidated Claims", consolidated_n)
+        fn5.metric("Verified Surviving", g_surv["surviving_count"])
+
         default_idx = _pick_default_trace_chunk_index(walk_grounded)
         chunk_labels = [
             f"{ch.doc_id} — {ch.section_title} ({ch.chunk_id})" for ch in walk_grounded.chunks
@@ -540,13 +592,15 @@ with tab_walkthrough:
             format_func=lambda i: chunk_labels[i],
         )
         traced_chunk = walk_grounded.chunks[selected_chunk_idx]
-        traced_claims = [c for c in walk_grounded.claims if c.chunk_id == traced_chunk.chunk_id]
-
-        # If this chunk didn't have a deterministic MITRE failure, surface one from the run if any exists
-        extra_failed_det = next(
-            (c for c in walk_grounded.claims if not g_det_map[c.claim_id].deterministic_pass and c.chunk_id != traced_chunk.chunk_id),
-            None,
-        )
+        traced_claims = [
+            c
+            for c in walk_grounded.claims
+            if c.chunk_id == traced_chunk.chunk_id
+            or any(r.chunk_id == traced_chunk.chunk_id for r in c.all_receipts())
+        ]
+        if not traced_claims and walk_grounded.claims:
+            # Show the highest-corroboration consolidated claim if this chunk was skipped as boilerplate
+            traced_claims = [max(walk_grounded.claims, key=lambda c: len(c.all_receipts()))]
 
         # BOX 0: Split Reports (Stage 0)
         with st.container(border=True):
@@ -555,55 +609,62 @@ with tab_walkthrough:
             st.markdown(f"**Paragraph (`{traced_chunk.section_title}`):**")
             st.write(traced_chunk.raw_text)
 
-        _render_flow_arrow("feed paragraph + context note into LLM extractor")
+        _render_flow_arrow("filter boilerplate/mitigations & extract 0-3 capability claims")
 
         # BOX 1: Pull Claims + Receipts (Stage 1)
         with st.container(border=True):
             st.markdown(
-                f"**Pull Claims + Receipts (Stage 1)** — Extract bite-sized facts, exact quotes, and confidence levels "
-                f"(`{len(traced_claims)}` in this paragraph; `{g_surv['total_claims']}` total across report)"
+                f"**Pull Claims + Receipts (Stage 1)** — Extract 0–3 capability claims per chunk "
+                f"(`{skipped_chunks}/{total_chunks}` non-capability chunks skipped; `{raw_claims_n}` raw claims extracted)"
             )
-            for claim in traced_claims:
+            for claim in traced_claims[:3]:
                 mitre_str = f"`{claim.mitre_id}`" if claim.mitre_id else "`None`"
                 st.markdown(
-                    f"- **Claim:** {claim.claim_text}  \n"
+                    f"- **Capability Claim (`{claim.category}`):** {claim.claim_text}  \n"
                     f"  **Confidence Qualifier:** `{claim.source_hedging}` &nbsp;|&nbsp; **MITRE ID:** {mitre_str}  \n"
-                    f"  **Receipt Quote:** *\"{claim.verbatim_quote}\"*"
-                )
-            if extra_failed_det is not None:
-                st.caption(
-                    f"Additional sample from report showing a hallucinated MITRE ID caught downstream: "
-                    f"\"{extra_failed_det.claim_text}\" (MITRE `{extra_failed_det.mitre_id}`)"
+                    f"  **Primary Receipt:** *\"{claim.primary_quote}\"*"
                 )
 
-        _render_flow_arrow("run Python quote + MITRE STIX check")
+        _render_flow_arrow("fact-check every SourceReceipt & drop invalid quotes/MITRE IDs")
 
         # BOX 2: Fact-Check Quotes & IDs (Stage 2)
         with st.container(border=True):
             st.markdown(
-                f"**Fact-Check Quotes & IDs (Stage 2)** — Python checks `RapidFuzz >= 92%` quote match & real MITRE ID "
-                f"(`{g_surv['deterministic_pass_count']}/{g_surv['total_claims']}` passed report-wide)"
+                f"**Fact-Check Quotes & IDs (Stage 2)** — Python checks `RapidFuzz >= 92%` + real MITRE STIX IDs "
+                f"(`{walk_grounded.post_stage2_claims_count or g_surv['deterministic_pass_count']}` raw claims survived Stage 2)"
             )
-            check_items = list(traced_claims)
-            if extra_failed_det is not None:
-                check_items.append(extra_failed_det)
-            for claim in check_items:
+            for claim in traced_claims[:3]:
                 det = g_det_map[claim.claim_id]
                 gate_icon = "✅ PASS" if det.deterministic_pass else "❌ BLOCKED"
                 st.markdown(
                     f"- **{gate_icon}** — `{claim.claim_text[:85]}`  \n"
-                    f"  Quote match: `{det.quote_partial_ratio:.0f}%` &nbsp;|&nbsp; "
-                    f"MITRE valid: `{det.mitre_valid}` &nbsp;|&nbsp; Note: {det.notes}"
+                    f"  Valid receipts: `{det.valid_receipt_count or 1}/{det.total_receipt_count or 1}` &nbsp;|&nbsp; "
+                    f"Quote match: `{det.quote_partial_ratio:.0f}%` &nbsp;|&nbsp; "
+                    f"MITRE valid: `{det.mitre_valid}`"
                 )
 
-        _render_flow_arrow("send surviving candidates to isolated second model")
+        _render_flow_arrow("deduplicate across chunks & merge receipts (Stage 2.5)")
+
+        # BOX 2.5: Consolidate Across Chunks (Stage 2.5)
+        with st.container(border=True):
+            st.markdown(
+                f"**Consolidate Across Chunks (Stage 2.5)** — Merge overlapping claims into `{consolidated_n}` "
+                f"dossier-grade capabilities carrying up to `{config.MAX_RECEIPTS_PER_CLAIM}` corroborating `SourceReceipt`s each"
+            )
+            for claim in traced_claims[:3]:
+                receipts = claim.all_receipts()
+                st.markdown(f"- **Consolidated ({len(receipts)} receipt(s)):** {claim.claim_text}")
+                for r in receipts:
+                    st.caption(f"  Receipt [{r.doc_id}, {r.chunk_id} | {r.source_attribution}]: \"{r.verbatim_quote}\"")
+
+        _render_flow_arrow("validate each consolidated claim against all cited chunks")
 
         # BOX 3: Score Confidence (Stage 3)
         with st.container(border=True):
             st.markdown(
-                f"**Score Confidence (Stage 3)** — Second validator model checks for exaggeration (`'likely'` &rarr; `'confirmed'`) & assigns `0–100%` score"
+                "**Score Confidence (Stage 3)** — Second validator model checks multi-chunk entailment & scope/hedging exaggeration (`0–100%`)"
             )
-            for claim in check_items:
+            for claim in traced_claims[:3]:
                 val = g_val_map[claim.claim_id]
                 det = g_det_map[claim.claim_id]
                 badge = prob_badge_html(val.verdict, val.calibrated_prob, det.deterministic_pass)
@@ -615,11 +676,12 @@ with tab_walkthrough:
         # BOX 4: Write the Profile (Stage 4)
         with st.container(border=True):
             st.markdown(
-                f"**Write the Profile (Stage 4)** — Feed ONLY the `{g_surv['surviving_count']}` verified claims into the LLM writer (`{g_surv['verdict_counts'].get('DISTORTED', 0)}` distorted & `{g_surv['verdict_counts'].get('UNSUPPORTED', 0)}` unsupported excluded)"
+                f"**Write the Profile (Stage 4)** — Synthesize 5-section Capability Assessment from `{g_surv['surviving_count']}` verified claims "
+                f"(`{g_surv['verdict_counts'].get('DISTORTED', 0)}` distorted & `{g_surv['verdict_counts'].get('UNSUPPORTED', 0)}` unsupported excluded)"
             )
             kept_here = [
                 (c, g_val_map[c.claim_id])
-                for c in traced_claims
+                for c in traced_claims[:3]
                 if g_val_map[c.claim_id].deterministic_pass
                 and g_val_map[c.claim_id].verdict == "SUPPORTED"
                 and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
@@ -627,13 +689,12 @@ with tab_walkthrough:
             if kept_here:
                 for c, v in kept_here:
                     pct = int(round(v.calibrated_prob * 100))
-                    st.markdown(
-                        f"- {c.claim_text} `[{c.claim_id} | hedging={c.source_hedging} | {pct}%]`"
-                    )
+                    refs = ", ".join(f"[{r.doc_id}, {r.chunk_id}]" for r in c.all_receipts())
+                    st.markdown(f"- {c.claim_text} {refs} `({c.source_hedging} | {pct}%)`")
             else:
                 st.write("No claims from this paragraph survived verification.")
 
-        _render_flow_arrow("benchmark against normal one-shot LLM summary")
+        _render_flow_arrow("benchmark against 5-section one-shot LLM summary")
 
         # BOX 5: Measure Results (Stage 5)
         with st.container(border=True):
@@ -795,11 +856,26 @@ with tab_inspector:
                         chunks = ingest_directory(tmp_path, llm)
                         chunks_by_id = {ch.chunk_id: ch for ch in chunks}
 
-                        st.write(f"Stage 1: Pulling atomic claims & verbatim receipts for **{actor_input}**...")
-                        claims = extract_all_claims(chunks=chunks, actor=actor_input, llm=llm)
+                        st.write(f"Stage 1: Extracting 0–3 capability claims per chunk for **{actor_input}**...")
+                        raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor_input, llm=llm)
 
-                        st.write("Stage 2: Fact-checking quotes (>=92%) & MITRE STIX IDs...")
+                        st.write("Stage 2: Fact-checking every SourceReceipt (>=92%) & MITRE STIX ID...")
                         mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+                        pruned_claims = []
+                        raw_det_details = {}
+                        for c in raw_claims:
+                            pruned_c, det = audit_and_prune_claim_receipts(c, chunks_by_id, mitre_index)
+                            pruned_claims.append(pruned_c)
+                            raw_det_details[pruned_c.claim_id] = det
+                        det_pass_count = sum(1 for d in raw_det_details.values() if d.deterministic_pass)
+
+                        st.write("Stage 2.5: Consolidating overlapping claims across chunks...")
+                        claims = consolidate_claims(
+                            claims=pruned_claims,
+                            det_details=raw_det_details,
+                            actor=actor_input,
+                            llm=llm,
+                        )
                         det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
 
                         st.write(f"Stage 3: Scoring confidence via isolated `{validator_choice}` validator...")
@@ -810,7 +886,7 @@ with tab_inspector:
                         )
                         validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
-                        st.write("Stage 4: Writing grounded profile from surviving claims ONLY...")
+                        st.write("Stage 4: Writing 5-section Capability Assessment from surviving claims ONLY...")
                         surviving = filter_surviving_claims(claims, validations)
                         profile_md = synthesize_grounded_profile(
                             actor=actor_input,
@@ -822,6 +898,11 @@ with tab_inspector:
                     new_bundle = PipelineRunBundle(
                         mode="grounded",
                         actor=actor_input,
+                        total_chunks=extract_stats["total_chunks"],
+                        skipped_chunks=extract_stats["skipped_chunks"],
+                        raw_claims_count=len(raw_claims),
+                        post_stage2_claims_count=det_pass_count,
+                        consolidated_claims_count=len(claims),
                         chunks=chunks,
                         claims=claims,
                         deterministic_details=det_details,
@@ -858,22 +939,15 @@ with tab_inspector:
         st.info("No cached run found yet. Run `python run_pipeline.py --mode grounded` or upload advisories above.")
     else:
         metrics = compute_survival_metrics(active_bundle.claims, active_bundle.validations)
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Extracted Claims", metrics["total_claims"])
-        m2.metric("Fact-Check Pass", f"{metrics['deterministic_pass_count']}/{metrics['total_claims']}")
-        m3.metric(
-            "Surviving (SUPPORTED)",
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Raw Chunks", active_bundle.total_chunks or len(active_bundle.chunks))
+        m2.metric("Chunks Skipped", active_bundle.skipped_chunks)
+        m3.metric("Raw Claims", active_bundle.raw_claims_count or metrics["total_claims"])
+        m4.metric("Consolidated Claims", active_bundle.consolidated_claims_count or metrics["total_claims"])
+        m5.metric(
+            "Verified Surviving",
             f"{metrics['surviving_count']}",
             delta=f"{metrics['survival_rate']*100:.1f}% survival",
-        )
-        rejected_count = metrics["verdict_counts"].get("DISTORTED", 0) + metrics["verdict_counts"].get(
-            "UNSUPPORTED", 0
-        )
-        m4.metric(
-            "Filtered Out",
-            rejected_count,
-            delta=f"{metrics['verdict_counts'].get('DISTORTED', 0)} distorted / {metrics['verdict_counts'].get('UNSUPPORTED', 0)} unsupported",
-            delta_color="off",
         )
 
         val_map = {v.claim_id: v for v in active_bundle.validations}
@@ -939,11 +1013,11 @@ with tab_inspector:
                         "Status": "PASS" if is_passed else "REJECT",
                         "Verdict": val.verdict,
                         "Calibrated Prob": float(val.calibrated_prob),
-                        "Det Pass": bool(val.deterministic_pass),
+                        "Receipts": len(claim.all_receipts()),
                         "Hedging": claim.source_hedging,
                         "MITRE ID": mitre_label,
                         "Claim": claim.claim_text,
-                        "Verbatim Quote": claim.verbatim_quote,
+                        "Source Quotes": _format_all_receipts_cell(claim),
                     }
                 )
                 filtered_cards.append((claim, val, det, chunk))
@@ -967,7 +1041,8 @@ with tab_inspector:
                 st.markdown("#### Detailed Receipt Cards")
                 for claim, val, det, chunk in filtered_cards:
                     badge = prob_badge_html(val.verdict, val.calibrated_prob, val.deterministic_pass)
-                    expander_title = f"[{val.verdict} | {int(round(val.calibrated_prob * 100))}%] {claim.claim_text[:95]}"
+                    receipts = claim.all_receipts()
+                    expander_title = f"[{val.verdict} | {int(round(val.calibrated_prob * 100))}% | {len(receipts)} receipt(s)] {claim.claim_text[:90]}"
                     with st.expander(expander_title, expanded=False):
                         st.markdown(badge, unsafe_allow_html=True)
                         st.markdown(
@@ -977,19 +1052,24 @@ with tab_inspector:
                             f"**Quote Fuzzy Score:** `{det.quote_partial_ratio if det else 0.0:.1f}%`"
                         )
                         st.markdown(f"**Validator Rationale:** {val.rationale}")
-                        st.markdown("**Verbatim Source Quote:**")
-                        st.code(claim.verbatim_quote, language=None)
-                        if chunk is not None:
-                            highlighted_html, _ = highlight_quote_in_raw_text(
-                                chunk.raw_text, claim.verbatim_quote
-                            )
+                        st.markdown(f"**Attached SourceReceipts ({len(receipts)}):**")
+                        for r_idx, r in enumerate(receipts, start=1):
                             st.markdown(
-                                f"<div style='background:#f8fafc; border-left:3px solid #0f4c81; "
-                                f"padding:10px 12px; border-radius:4px; font-size:0.9rem;'>"
-                                f"<strong>Source Excerpt ({html.escape(chunk.doc_id)}):</strong><br/>"
-                                f"{highlighted_html}</div>",
-                                unsafe_allow_html=True,
+                                f"{r_idx}. `{r.doc_id}, {r.chunk_id}` &bull; attribution=`{r.source_attribution}`"
                             )
+                            st.code(r.verbatim_quote, language=None)
+                            r_chunk = chunk_map.get(r.chunk_id)
+                            if r_chunk is not None:
+                                highlighted_html, _ = highlight_quote_in_raw_text(
+                                    r_chunk.raw_text, r.verbatim_quote
+                                )
+                                st.markdown(
+                                    f"<div style='background:#f8fafc; border-left:3px solid #0f4c81; "
+                                    f"padding:10px 12px; border-radius:4px; font-size:0.9rem; margin-bottom:8px;'>"
+                                    f"<strong>Source Excerpt ({html.escape(r_chunk.doc_id)} / {html.escape(r_chunk.chunk_id)}):</strong><br/>"
+                                    f"{highlighted_html}</div>",
+                                    unsafe_allow_html=True,
+                                )
             else:
                 st.info("No claims match the active filters.")
 
@@ -1096,11 +1176,38 @@ with tab_blind:
                 if item.get("situating_header"):
                     st.markdown(f"**Context Note:** {item['situating_header']}")
 
-                highlighted_src, quote_found = highlight_quote_in_raw_text(
-                    item.get("raw_text", ""),
-                    item.get("verbatim_quote", ""),
-                )
-                if not quote_found:
+                quotes_to_highlight: list[str] = []
+                if item.get("all_receipts_json"):
+                    try:
+                        parsed_recs = json.loads(item["all_receipts_json"])
+                        quotes_to_highlight = [
+                            str(r.get("verbatim_quote", "")).strip()
+                            for r in parsed_recs
+                            if r.get("verbatim_quote")
+                        ]
+                    except Exception:
+                        quotes_to_highlight = []
+                if not quotes_to_highlight and item.get("verbatim_quote"):
+                    quotes_to_highlight = [item["verbatim_quote"]]
+
+                raw_block = item.get("raw_text", "")
+                highlighted_src = html.escape(raw_block) if raw_block else "<em>Source raw_text unavailable.</em>"
+                any_found = False
+                for q_text in quotes_to_highlight:
+                    # Highlight on raw text segments sequentially if single quote or mark each match
+                    h_attempt, q_found = highlight_quote_in_raw_text(raw_block, q_text)
+                    if q_found:
+                        any_found = True
+                        if len(quotes_to_highlight) == 1:
+                            highlighted_src = h_attempt
+                        else:
+                            # Append concise highlighted quote badge when multiple chunks are concatenated
+                            st.caption(f"Receipt Quote: \"{q_text}\"")
+                if len(quotes_to_highlight) > 1 and quotes_to_highlight:
+                    highlighted_src, any_found = highlight_quote_in_raw_text(
+                        raw_block, quotes_to_highlight[0]
+                    )
+                if not any_found:
                     st.warning("Verbatim quote did not match strongly inside source paragraph (likely fabricated or paraphrased).")
                 st.markdown(
                     f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
