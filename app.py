@@ -21,7 +21,7 @@ from rapidfuzz import fuzz
 import config
 from llm_client import get_llm_backend, has_live_api_keys
 from schemas import PipelineRunBundle, VerdictLiteral
-from stage0_ingest import ingest_directory, read_raw_advisories_text
+from stage0_ingest import ingest_directory, read_raw_advisories_text, strip_html_to_plain_text
 from stage1_extract import extract_all_claims
 from stage2_deterministic import MitreStixIndex, run_deterministic_checks
 from stage3_validate import OpenWeightValidator, ZeroShotAPIValidator
@@ -116,7 +116,8 @@ def highlight_quote_in_raw_text(raw_text: str, verbatim_quote: str) -> tuple[str
 
 
 def prob_badge_html(verdict: str, prob: float, det_pass: bool) -> str:
-    """Return a color-coded HTML pill badge for verdict and calibrated_prob."""
+    """Return a single-line color-coded HTML pill badge for verdict and 0-100% score."""
+    pct = int(round(prob * 100))
     if verdict == "SUPPORTED" and det_pass and prob >= config.SURVIVAL_PROB_THRESHOLD:
         bg, fg, border = "#dcfce7", "#166534", "#86efac"
         status_txt = "PASSED"
@@ -131,7 +132,7 @@ def prob_badge_html(verdict: str, prob: float, det_pass: bool) -> str:
         f"<span style='display:inline-block; background:{bg}; color:{fg}; "
         f"border:1px solid {border}; padding:2px 9px; border-radius:999px; "
         f"font-size:0.80rem; font-weight:600;'>"
-        f"{html.escape(status_txt)} &bull; {html.escape(verdict)} &bull; p={prob:.2f}"
+        f"{html.escape(status_txt)} &bull; {html.escape(verdict)} &bull; {pct}% (p={prob:.2f})"
         f"</span>"
     )
 
@@ -144,109 +145,18 @@ def prepare_blind_order(rows: list[dict[str, Any]], seed: int = 42) -> list[int]
     return indices
 
 
-def build_pipeline_diagram_html(
-    g_total: int,
-    g_det_pass: int,
-    g_surviving: int,
-    g_distorted: int,
-    g_unsupported: int,
-    b_total: int,
-    b_surviving: int,
-) -> str:
-    """Render a clean inline SVG step-by-step architecture & data-flow diagram."""
-    return f"""
-<div style="width:100%; overflow-x:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:14px;">
-  <svg viewBox="0 0 1120 320" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;">
-    <defs>
-      <marker id="arrowBlue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-        <path d="M0,0 L8,4 L0,8 Z" fill="#0f4c81"/>
-      </marker>
-      <marker id="arrowGreen" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-        <path d="M0,0 L8,4 L0,8 Z" fill="#15803d"/>
-      </marker>
-      <marker id="arrowRed" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-        <path d="M0,0 L8,4 L0,8 Z" fill="#b91c1c"/>
-      </marker>
-    </defs>
-
-    <!-- Lane Labels -->
-    <text x="18" y="24" font-size="12" font-weight="700" fill="#0f4c81">GROUNDED PIPELINE (RECEIPTS WITHOUT OVERCONFIDENCE)</text>
-    <text x="18" y="218" font-size="12" font-weight="700" fill="#b91c1c">NAIVE SINGLE-PROMPT BASELINE (ABLATION CONTRAST)</text>
-
-    <!-- Shared Input Box -->
-    <rect x="16" y="42" width="142" height="126" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.6"/>
-    <text x="87" y="68" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">Test Prompt +</text>
-    <text x="87" y="84" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">CISA Advisories</text>
-    <text x="87" y="108" text-anchor="middle" font-size="10.5" fill="#475569">HTML / PDF</text>
-    <text x="87" y="124" text-anchor="middle" font-size="10.5" fill="#475569">AA23-144a</text>
-    <text x="87" y="140" text-anchor="middle" font-size="10.5" fill="#475569">AA24-038a</text>
-
-    <!-- Arrow Input -> Stage 0 -->
-    <line x1="158" y1="88" x2="184" y2="88" stroke="#0f4c81" stroke-width="2" marker-end="url(#arrowBlue)"/>
-
-    <!-- Stage 0 -->
-    <rect x="186" y="42" width="140" height="92" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
-    <text x="256" y="63" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Stage 0: Ingest</text>
-    <text x="256" y="82" text-anchor="middle" font-size="10" fill="#334155">Section-aware chunks</text>
-    <text x="256" y="97" text-anchor="middle" font-size="10" fill="#334155">+ 2-sent Situating</text>
-    <text x="256" y="112" text-anchor="middle" font-size="10" fill="#334155">Header (caveats)</text>
-
-    <line x1="326" y1="88" x2="348" y2="88" stroke="#0f4c81" stroke-width="2" marker-end="url(#arrowBlue)"/>
-
-    <!-- Stage 1 -->
-    <rect x="350" y="42" width="142" height="92" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
-    <text x="421" y="63" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">Stage 1: Extract</text>
-    <text x="421" y="82" text-anchor="middle" font-size="10" fill="#334155">AtomicClaims +</text>
-    <text x="421" y="97" text-anchor="middle" font-size="10" fill="#334155">ICD 203 hedging +</text>
-    <text x="421" y="112" text-anchor="middle" font-size="10" font-weight="700" fill="#1d4ed8">{g_total} claims extracted</text>
-
-    <line x1="492" y1="88" x2="514" y2="88" stroke="#0f4c81" stroke-width="2" marker-end="url(#arrowBlue)"/>
-
-    <!-- Stage 2 -->
-    <rect x="516" y="42" width="146" height="92" rx="8" fill="#fefce8" stroke="#ca8a04" stroke-width="1.5"/>
-    <text x="589" y="63" text-anchor="middle" font-size="11.5" font-weight="700" fill="#854d0e">Stage 2: Gate</text>
-    <text x="589" y="82" text-anchor="middle" font-size="10" fill="#334155">RapidFuzz &ge; 92%</text>
-    <text x="589" y="97" text-anchor="middle" font-size="10" fill="#334155">MITRE STIX + Alias</text>
-    <text x="589" y="112" text-anchor="middle" font-size="10" font-weight="700" fill="#a16207">{g_det_pass}/{g_total} pass</text>
-
-    <line x1="662" y1="88" x2="684" y2="88" stroke="#0f4c81" stroke-width="2" marker-end="url(#arrowBlue)"/>
-
-    <!-- Stage 3 -->
-    <rect x="686" y="42" width="152" height="92" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5"/>
-    <text x="762" y="63" text-anchor="middle" font-size="11.5" font-weight="700" fill="#9a3412">Stage 3: Validate</text>
-    <text x="762" y="82" text-anchor="middle" font-size="10" fill="#334155">Isolated K=5 cross-family</text>
-    <text x="762" y="97" text-anchor="middle" font-size="10" fill="#334155">Drops {g_distorted} DISTORTED</text>
-    <text x="762" y="112" text-anchor="middle" font-size="10" font-weight="700" fill="#c2410c">&amp; {g_unsupported} UNSUPPORTED</text>
-
-    <line x1="838" y1="88" x2="860" y2="88" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
-
-    <!-- Stage 4 -->
-    <rect x="862" y="42" width="144" height="92" rx="8" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8"/>
-    <text x="934" y="63" text-anchor="middle" font-size="11.5" font-weight="700" fill="#166534">Stage 4: Synthesize</text>
-    <text x="934" y="82" text-anchor="middle" font-size="10" fill="#334155">Surviving claims ONLY</text>
-    <text x="934" y="97" text-anchor="middle" font-size="10" fill="#334155">(p &ge; 0.70 + receipts)</text>
-    <text x="934" y="112" text-anchor="middle" font-size="10" font-weight="700" fill="#15803d">{g_surviving} verified claims</text>
-
-    <line x1="1006" y1="88" x2="1024" y2="88" stroke="#15803d" stroke-width="2" marker-end="url(#arrowGreen)"/>
-
-    <!-- Stage 5 -->
-    <rect x="1026" y="42" width="80" height="92" rx="8" fill="#ecfeff" stroke="#0891b2" stroke-width="1.5"/>
-    <text x="1066" y="65" text-anchor="middle" font-size="11" font-weight="700" fill="#155e75">Stage 5</text>
-    <text x="1066" y="84" text-anchor="middle" font-size="9.5" fill="#334155">Brier</text>
-    <text x="1066" y="99" text-anchor="middle" font-size="9.5" fill="#334155">ECE</text>
-    <text x="1066" y="114" text-anchor="middle" font-size="9.5" fill="#334155">Survival</text>
-
-    <!-- Naive Baseline Lane -->
-    <path d="M 87 168 L 87 264 L 184 264" fill="none" stroke="#b91c1c" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrowRed)"/>
-    <rect x="186" y="230" width="652" height="68" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5,4"/>
-    <text x="512" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#991b1b">Single-Prompt Context Stuffing (No Isolation, No Quote Gate, No Cross-Family Audit)</text>
-    <text x="512" y="274" text-anchor="middle" font-size="10.5" fill="#7f1d1d">Upgrades 'likely' &rarr; 'confirmed', attributes 3rd-party caveats to CISA, hallucinates MITRE IDs &bull; Only {b_surviving}/{b_total} claims survive audit</text>
-
-    <line x1="838" y1="264" x2="1066" y2="264" stroke="#b91c1c" stroke-width="1.8" stroke-dasharray="5,4"/>
-    <line x1="1066" y1="264" x2="1066" y2="138" stroke="#b91c1c" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arrowRed)"/>
-  </svg>
-</div>
-"""
+def _render_flow_arrow(label: str = "") -> None:
+    """Render a zero-indent single-line centered down-arrow between flowchart boxes."""
+    label_span = (
+        f" <span style='font-size:0.80rem; color:#475569; font-weight:500;'>({html.escape(label)})</span>"
+        if label
+        else ""
+    )
+    st.markdown(
+        f"<div style='text-align:center; padding:2px 0; color:#0f4c81; font-size:1.2rem; font-weight:700;'>"
+        f"&darr;{label_span}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -406,6 +316,22 @@ def _run_grounded_and_baseline_pair(
     return grounded_bundle, baseline_bundle
 
 
+def _pick_default_trace_chunk_index(bundle: PipelineRunBundle) -> int:
+    """Default to a chunk that demonstrates both a SUPPORTED claim and a caught DISTORTED/UNSUPPORTED one."""
+    val_map = {v.claim_id: v for v in bundle.validations}
+    chunk_verdicts: dict[str, set[str]] = {}
+    for claim in bundle.claims:
+        v = val_map.get(claim.claim_id)
+        if v:
+            chunk_verdicts.setdefault(claim.chunk_id, set()).add(v.verdict)
+
+    for idx, ch in enumerate(bundle.chunks):
+        verdicts = chunk_verdicts.get(ch.chunk_id, set())
+        if "SUPPORTED" in verdicts and ("DISTORTED" in verdicts or "UNSUPPORTED" in verdicts):
+            return idx
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Minimal, Uncluttered Sidebar
 # ---------------------------------------------------------------------------
@@ -470,13 +396,13 @@ tab_walkthrough, tab_inspector, tab_blind, tab_metrics = st.tabs(
 
 
 # ===========================================================================
-# TAB 1: Pipeline Walkthrough (1. Test Prompt, 2. Step Diagram, 3. Comparisons)
+# TAB 1: Pipeline Walkthrough (1. Test Prompt, 2. Box Flowchart, 3. Outputs)
 # ===========================================================================
 
 with tab_walkthrough:
     walk_mode = st.radio(
         "Walkthrough Source",
-        options=["Cached Volt Typhoon Demo", "Run Custom Test Snippet"],
+        options=["Cached Volt Typhoon Demo", "Run Custom Plain-Text Snippet"],
         horizontal=True,
         label_visibility="collapsed",
     )
@@ -487,7 +413,7 @@ with tab_walkthrough:
 
     if walk_mode == "Cached Volt Typhoon Demo":
         st.info(DEFAULT_TEST_PROMPT)
-        with st.expander("View Input Advisory Excerpts (CISA AA23-144a & AA24-038a)", expanded=False):
+        with st.expander("View Plain-Text Input Advisories (CISA AA23-144a & AA24-038a)", expanded=False):
             advisories_preview = read_raw_advisories_text(config.RAW_TEST_DIR)
             for doc_id, text in advisories_preview.items():
                 st.markdown(f"**`{doc_id}`**")
@@ -495,25 +421,26 @@ with tab_walkthrough:
     else:
         with st.form("walkthrough_custom_form"):
             custom_actor = st.text_input("Threat Actor", value="Volt Typhoon")
-            custom_prompt = st.text_area("Test Prompt", value=DEFAULT_TEST_PROMPT, height=85)
+            custom_prompt = st.text_area("Test Prompt", value=DEFAULT_TEST_PROMPT, height=80)
             custom_excerpt = st.text_area(
-                "Advisory Excerpt (HTML/Plaintext)",
+                "Advisory Text (any HTML/CSS is stripped automatically to plain text)",
                 value=DEFAULT_CUSTOM_EXCERPT,
-                height=130,
+                height=125,
             )
             run_walk_btn = st.form_submit_button("Run Walkthrough", type="primary")
 
         if run_walk_btn and custom_excerpt.strip():
+            plain_excerpt = strip_html_to_plain_text(custom_excerpt)
             with st.status("Running Pipeline Walkthrough (Grounded vs. Naive)...", expanded=True) as status:
                 with tempfile.TemporaryDirectory() as tmp_dir:
                     tmp_path = Path(tmp_dir)
-                    html_doc = (
-                        f"<html><head><title>{html.escape(custom_actor)} Test Advisory</title></head>"
-                        f"<body><h1>{html.escape(custom_actor)} Test Advisory</h1>"
-                        f"<section><h2>Technical Observations</h2><p>{html.escape(custom_excerpt)}</p></section>"
-                        f"</body></html>"
+                    txt_doc = (
+                        f"# {custom_actor} Test Advisory\n"
+                        f"Plain-text advisory excerpt.\n\n"
+                        f"## Technical Observations\n"
+                        f"{plain_excerpt}\n"
                     )
-                    (tmp_path / "custom_advisory.html").write_text(html_doc, encoding="utf-8")
+                    (tmp_path / "custom_advisory.txt").write_text(txt_doc, encoding="utf-8")
                     st.write("Executing Stages 0–4 and Naive Baseline...")
                     cg, cb = _run_grounded_and_baseline_pair(tmp_path, custom_actor, validator_choice)
                 st.session_state["walkthrough_custom_pair"] = (cg.model_dump(), cb.model_dump(), custom_prompt)
@@ -525,35 +452,122 @@ with tab_walkthrough:
             walk_baseline = PipelineRunBundle.model_validate(cb_raw)
 
     if walk_grounded is None or walk_baseline is None:
-        st.warning("Cached bundles not found. Run `python run_pipeline.py --mode eval` or use a custom snippet.")
+        st.warning("Cached bundles not found. Run `python run_pipeline.py --mode eval` or run a custom snippet above.")
     else:
         g_surv = compute_survival_metrics(walk_grounded.claims, walk_grounded.validations)
         b_surv = compute_survival_metrics(walk_baseline.claims, walk_baseline.validations)
-
-        st.subheader("2. Step-by-Step Pipeline Diagram")
-        diagram_html = build_pipeline_diagram_html(
-            g_total=g_surv["total_claims"],
-            g_det_pass=g_surv["deterministic_pass_count"],
-            g_surviving=g_surv["surviving_count"],
-            g_distorted=g_surv["verdict_counts"].get("DISTORTED", 0),
-            g_unsupported=g_surv["verdict_counts"].get("UNSUPPORTED", 0),
-            b_total=b_surv["total_claims"],
-            b_surviving=b_surv["surviving_count"],
-        )
-        st.markdown(diagram_html, unsafe_allow_html=True)
-
-        with st.expander("Trace 1 Example Claim Through Every Stage", expanded=False):
-            st.markdown(
-                "- **Stage 0 (Ingest):** Resolves `'The actors'` &rarr; `Volt Typhoon` and attaches a 2-sentence situating header flagging the `'likely'` qualifier.\n"
-                "- **Stage 1 (Extract):** Extracts `claim_text` + `source_hedging='likely'` + `mitre_id='T1090.002'` + exact `verbatim_quote`.\n"
-                "- **Stage 2 (Deterministic Gate):** Confirms `verbatim_quote` fuzzy score `100.0 >= 92.0`, `T1090.002` active in MITRE STIX JSON, and `Volt Typhoon` present.\n"
-                "- **Stage 3 (Isolated Validator):** Cross-family validator checks `(chunk, claim)` (`K=5`): keeps the faithful `'likely'` claim (`p=0.98`) and rejects the distorted `'CISA confirmed...'` variant (`DISTORTED`, `p=0.06`).\n"
-                "- **Stage 4 (Synthesize):** Writes only the `SUPPORTED` claim with inline receipt `[claim_id | doc_id | hedging=likely | p=0.98]`."
-            )
-
-        st.subheader("3. Final Output Comparisons")
-
         g_val_map = {v.claim_id: v for v in walk_grounded.validations}
+        g_det_map = walk_grounded.deterministic_details
+
+        st.subheader("2. Step-by-Step Pipeline Flowchart")
+
+        default_idx = _pick_default_trace_chunk_index(walk_grounded)
+        chunk_labels = [
+            f"{ch.doc_id} — {ch.section_title} ({ch.chunk_id})" for ch in walk_grounded.chunks
+        ]
+        selected_chunk_idx = st.selectbox(
+            "Paragraph Example to Trace Through the Boxes",
+            options=list(range(len(walk_grounded.chunks))),
+            index=default_idx,
+            format_func=lambda i: chunk_labels[i],
+        )
+        traced_chunk = walk_grounded.chunks[selected_chunk_idx]
+        traced_claims = [c for c in walk_grounded.claims if c.chunk_id == traced_chunk.chunk_id]
+
+        # If this chunk didn't have a deterministic MITRE failure, surface one from the run if any exists
+        extra_failed_det = next(
+            (c for c in walk_grounded.claims if not g_det_map[c.claim_id].deterministic_pass and c.chunk_id != traced_chunk.chunk_id),
+            None,
+        )
+
+        # BOX 0: Split Reports (Stage 0)
+        with st.container(border=True):
+            st.markdown("**Split Reports (Stage 0)** — Break report into small plain-text paragraphs + 2-sentence context note")
+            st.info(f"**2-Sentence Context Note:** {traced_chunk.situating_header}")
+            st.markdown(f"**Paragraph (`{traced_chunk.section_title}`):**")
+            st.write(traced_chunk.raw_text)
+
+        _render_flow_arrow("feed paragraph + context note into LLM extractor")
+
+        # BOX 1: Pull Claims + Receipts (Stage 1)
+        with st.container(border=True):
+            st.markdown(
+                f"**Pull Claims + Receipts (Stage 1)** — Extract bite-sized facts, exact quotes, and confidence levels "
+                f"(`{len(traced_claims)}` in this paragraph; `{g_surv['total_claims']}` total across report)"
+            )
+            for claim in traced_claims:
+                mitre_str = f"`{claim.mitre_id}`" if claim.mitre_id else "`None`"
+                st.markdown(
+                    f"- **Claim:** {claim.claim_text}  \n"
+                    f"  **Confidence Qualifier:** `{claim.source_hedging}` &nbsp;|&nbsp; **MITRE ID:** {mitre_str}  \n"
+                    f"  **Receipt Quote:** *\"{claim.verbatim_quote}\"*"
+                )
+            if extra_failed_det is not None:
+                st.caption(
+                    f"Additional sample from report showing a hallucinated MITRE ID caught downstream: "
+                    f"\"{extra_failed_det.claim_text}\" (MITRE `{extra_failed_det.mitre_id}`)"
+                )
+
+        _render_flow_arrow("run Python quote + MITRE STIX check")
+
+        # BOX 2: Fact-Check Quotes & IDs (Stage 2)
+        with st.container(border=True):
+            st.markdown(
+                f"**Fact-Check Quotes & IDs (Stage 2)** — Python checks `RapidFuzz >= 92%` quote match & real MITRE ID "
+                f"(`{g_surv['deterministic_pass_count']}/{g_surv['total_claims']}` passed report-wide)"
+            )
+            check_items = list(traced_claims)
+            if extra_failed_det is not None:
+                check_items.append(extra_failed_det)
+            for claim in check_items:
+                det = g_det_map[claim.claim_id]
+                gate_icon = "✅ PASS" if det.deterministic_pass else "❌ BLOCKED"
+                st.markdown(
+                    f"- **{gate_icon}** — `{claim.claim_text[:85]}`  \n"
+                    f"  Quote match: `{det.quote_partial_ratio:.0f}%` &nbsp;|&nbsp; "
+                    f"MITRE valid: `{det.mitre_valid}` &nbsp;|&nbsp; Note: {det.notes}"
+                )
+
+        _render_flow_arrow("send surviving candidates to isolated second model")
+
+        # BOX 3: Score Confidence (Stage 3)
+        with st.container(border=True):
+            st.markdown(
+                f"**Score Confidence (Stage 3)** — Second validator model checks for exaggeration (`'likely'` &rarr; `'confirmed'`) & assigns `0–100%` score"
+            )
+            for claim in check_items:
+                val = g_val_map[claim.claim_id]
+                det = g_det_map[claim.claim_id]
+                badge = prob_badge_html(val.verdict, val.calibrated_prob, det.deterministic_pass)
+                st.markdown(f"- {badge} &nbsp; {claim.claim_text}", unsafe_allow_html=True)
+                st.caption(f"  Validator note: {val.rationale}")
+
+        _render_flow_arrow("keep ONLY verified claims (p >= 70%)")
+
+        # BOX 4: Write the Profile (Stage 4)
+        with st.container(border=True):
+            st.markdown(
+                f"**Write the Profile (Stage 4)** — Feed ONLY the `{g_surv['surviving_count']}` verified claims into the LLM writer (`{g_surv['verdict_counts'].get('DISTORTED', 0)}` distorted & `{g_surv['verdict_counts'].get('UNSUPPORTED', 0)}` unsupported excluded)"
+            )
+            kept_here = [
+                (c, g_val_map[c.claim_id])
+                for c in traced_claims
+                if g_val_map[c.claim_id].deterministic_pass
+                and g_val_map[c.claim_id].verdict == "SUPPORTED"
+                and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
+            ]
+            if kept_here:
+                for c, v in kept_here:
+                    pct = int(round(v.calibrated_prob * 100))
+                    st.markdown(
+                        f"- {c.claim_text} `[{c.claim_id} | hedging={c.source_hedging} | {pct}%]`"
+                    )
+            else:
+                st.write("No claims from this paragraph survived verification.")
+
+        _render_flow_arrow("benchmark against normal one-shot LLM summary")
+
+        # BOX 5: Measure Results (Stage 5)
         g_y = np.array(
             [
                 1 if walk_grounded.reference_labels.get(c.claim_id, "UNSUPPORTED") == "SUPPORTED" else 0
@@ -579,48 +593,52 @@ with tab_walkthrough:
         g_brier = compute_brier_score(g_y, g_probs)
         b_brier = compute_brier_score(b_y, b_probs)
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric(
-            "Audit Survival Rate",
-            f"{g_surv['survival_rate']*100:.1f}%",
-            delta=f"{(g_surv['survival_rate'] - b_surv['survival_rate'])*100:+.1f}% vs Naive ({b_surv['survival_rate']*100:.1f}%)",
-        )
-        c2.metric(
-            "Distorted Claims in Output",
-            "0",
-            delta=f"-{b_surv['verdict_counts'].get('DISTORTED', 0)} vs Naive",
-        )
-        c3.metric(
-            "Unsupported / Hallucinated Kept",
-            "0",
-            delta=f"-{b_surv['verdict_counts'].get('UNSUPPORTED', 0)} vs Naive",
-        )
-        c4.metric(
-            "Brier Score (Lower = Better)",
-            f"{g_brier:.4f}",
-            delta=f"{g_brier - b_brier:+.4f} vs Naive ({b_brier:.4f})",
-            delta_color="inverse",
-        )
+        with st.container(border=True):
+            st.markdown("**Measure Results (Stage 5)** — Verified Profile vs. Normal One-Shot LLM Summary")
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric(
+                "Claim Survival Rate",
+                f"{g_surv['survival_rate']*100:.1f}%",
+                delta=f"{(g_surv['survival_rate'] - b_surv['survival_rate'])*100:+.1f}% vs One-Shot ({b_surv['survival_rate']*100:.1f}%)",
+            )
+            s2.metric(
+                "Exaggerated Claims Leaked",
+                "0",
+                delta=f"-{b_surv['verdict_counts'].get('DISTORTED', 0)} vs One-Shot",
+            )
+            s3.metric(
+                "Unsupported / Fake IDs Kept",
+                "0",
+                delta=f"-{b_surv['verdict_counts'].get('UNSUPPORTED', 0)} vs One-Shot",
+            )
+            s4.metric(
+                "Brier Score (Lower = Better)",
+                f"{g_brier:.4f}",
+                delta=f"{g_brier - b_brier:+.4f} vs One-Shot ({b_brier:.4f})",
+                delta_color="inverse",
+            )
+
+        st.subheader("3. Final Output Comparisons")
 
         diff_df = pd.DataFrame(
             [
                 {
                     "Topic": "SOHO Router C2",
                     "Source Advisory Wording": "\"The actors likely route initial C2 traffic through compromised SOHO routers\"",
-                    "Naive Baseline Output": "Upgraded to \"CISA confirmed ... always routes\" (conf=0.92)",
-                    "Grounded Pipeline Output": "Preserved as hedging='likely' with verbatim receipt (p=0.98)",
+                    "One-Shot Baseline Output": "Upgraded to \"CISA confirmed ... always routes\" (92% conf)",
+                    "Grounded Profile Output": "Preserved as hedging='likely' with verbatim receipt (98%)",
                 },
                 {
                     "Topic": "Edge Web Shells",
                     "Source Advisory Wording": "\"Private sector industry reporting suggests... not independently confirmed\"",
-                    "Naive Baseline Output": "Misattributed to \"CISA and FBI confirmed\" (conf=0.91)",
-                    "Grounded Pipeline Output": "Caught as DISTORTED (p=0.06) and excluded from final profile",
+                    "One-Shot Baseline Output": "Misattributed to \"CISA and FBI confirmed\" (91% conf)",
+                    "Grounded Profile Output": "Caught as DISTORTED (6%) and excluded from final profile",
                 },
                 {
                     "Topic": "MITRE Technique IDs",
                     "Source Advisory Wording": "T1003.003, T1059.001, T1078, T1090.002, T1190, T1070.001",
-                    "Naive Baseline Output": "Hallucinated T1003.099 & T1190.099 (conf=0.88–0.89)",
-                    "Grounded Pipeline Output": "Rejected at Stage 2 STIX gate; 100% active MITRE IDs",
+                    "One-Shot Baseline Output": "Hallucinated T1003.099 & T1190.099 (88–89% conf)",
+                    "Grounded Profile Output": "Blocked at Stage 2 STIX gate; 100% real MITRE IDs",
                 },
             ]
         )
@@ -628,12 +646,12 @@ with tab_walkthrough:
 
         col_naive, col_grounded = st.columns(2, gap="large")
         with col_naive:
-            st.markdown("#### Naive Single-Prompt Baseline Output")
+            st.markdown("#### Normal One-Shot LLM Summary")
             with st.container(border=True):
                 st.markdown(walk_baseline.profile_markdown)
 
         with col_grounded:
-            st.markdown("#### Grounded & Calibrated Capability Profile")
+            st.markdown("#### Grounded & Calibrated Profile")
             clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
             with st.container(border=True):
                 st.markdown(clean_body)
@@ -652,24 +670,24 @@ with tab_inspector:
         source_options.append(f"Cached Run: {cached_grounded.actor} (raw_test)")
     for run_label in st.session_state["custom_bundles"]:
         source_options.append(run_label)
-    source_options.append("Upload New CISA HTML/PDF Advisories")
+    source_options.append("Upload CISA Advisory Files (.txt, .md, .pdf, .html)")
 
     selected_source = st.selectbox("Advisory Source", options=source_options, index=0)
     active_bundle: PipelineRunBundle | None = None
 
-    if selected_source == "Upload New CISA HTML/PDF Advisories":
+    if selected_source == "Upload CISA Advisory Files (.txt, .md, .pdf, .html)":
         with st.form("upload_pipeline_form"):
             actor_input = st.text_input("Target Threat Actor", value=config.TARGET_TEST_ACTOR)
             uploaded_files = st.file_uploader(
-                "Upload CISA/FBI Advisory HTML or PDF files",
-                type=["html", "htm", "pdf"],
+                "Upload CISA/FBI Advisory files (plain text extracted automatically)",
+                type=["txt", "md", "pdf", "html", "htm"],
                 accept_multiple_files=True,
             )
             submitted = st.form_submit_button("Run Grounded Profiler", type="primary")
 
         if submitted:
             if not uploaded_files:
-                st.warning("Please upload at least one `.html`, `.htm`, or `.pdf` advisory.")
+                st.warning("Please upload at least one `.txt`, `.md`, `.pdf`, or `.html` advisory.")
             else:
                 llm = get_llm_backend(force_mock=False, require_live=False)
                 with st.status("Executing Grounded CTI Pipeline...", expanded=True) as status:
@@ -678,18 +696,18 @@ with tab_inspector:
                         for uf in uploaded_files:
                             (tmp_path / uf.name).write_bytes(uf.getvalue())
 
-                        st.write("Stage 0: Parsing HTML/PDF sections & generating 2-sentence situating headers...")
+                        st.write("Stage 0: Parsing sections & generating 2-sentence context notes...")
                         chunks = ingest_directory(tmp_path, llm)
                         chunks_by_id = {ch.chunk_id: ch for ch in chunks}
 
-                        st.write(f"Stage 1: Extracting atomic claims for **{actor_input}**...")
+                        st.write(f"Stage 1: Pulling atomic claims & verbatim receipts for **{actor_input}**...")
                         claims = extract_all_claims(chunks=chunks, actor=actor_input, llm=llm)
 
-                        st.write("Stage 2: Running deterministic RapidFuzz (>=92%) & MITRE STIX checks...")
+                        st.write("Stage 2: Fact-checking quotes (>=92%) & MITRE STIX IDs...")
                         mitre_index = MitreStixIndex()
                         det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
 
-                        st.write(f"Stage 3: Running isolated `{validator_choice}` validator...")
+                        st.write(f"Stage 3: Scoring confidence via isolated `{validator_choice}` validator...")
                         validator = (
                             OpenWeightValidator(llm_fallback=llm)
                             if validator_choice == "openweight"
@@ -697,7 +715,7 @@ with tab_inspector:
                         )
                         validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
-                        st.write("Stage 4: Filtering surviving claims & synthesizing grounded profile...")
+                        st.write("Stage 4: Writing grounded profile from surviving claims ONLY...")
                         surviving = filter_surviving_claims(claims, validations)
                         profile_md = synthesize_grounded_profile(
                             actor=actor_input,
@@ -744,7 +762,7 @@ with tab_inspector:
         metrics = compute_survival_metrics(active_bundle.claims, active_bundle.validations)
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Extracted Claims", metrics["total_claims"])
-        m2.metric("Deterministic Pass", f"{metrics['deterministic_pass_count']}/{metrics['total_claims']}")
+        m2.metric("Fact-Check Pass", f"{metrics['deterministic_pass_count']}/{metrics['total_claims']}")
         m3.metric(
             "Surviving (SUPPORTED)",
             f"{metrics['surviving_count']}",
@@ -850,7 +868,7 @@ with tab_inspector:
                 st.markdown("#### Detailed Receipt Cards")
                 for claim, val, det, chunk in filtered_cards:
                     badge = prob_badge_html(val.verdict, val.calibrated_prob, val.deterministic_pass)
-                    expander_title = f"[{val.verdict} | p={val.calibrated_prob:.2f}] {claim.claim_text[:95]}"
+                    expander_title = f"[{val.verdict} | {int(round(val.calibrated_prob * 100))}%] {claim.claim_text[:95]}"
                     with st.expander(expander_title, expanded=False):
                         st.markdown(badge, unsafe_allow_html=True)
                         st.markdown(
@@ -977,18 +995,18 @@ with tab_blind:
                     f"&nbsp;|&nbsp; **MITRE ID:** `{item.get('mitre_id') or 'None'}`"
                 )
                 if item.get("situating_header"):
-                    st.markdown(f"**Situating Header:** {item['situating_header']}")
+                    st.markdown(f"**Context Note:** {item['situating_header']}")
 
                 highlighted_src, quote_found = highlight_quote_in_raw_text(
                     item.get("raw_text", ""),
                     item.get("verbatim_quote", ""),
                 )
                 if not quote_found:
-                    st.warning("Verbatim quote did not match strongly inside source `raw_text` (likely fabricated or paraphrased).")
+                    st.warning("Verbatim quote did not match strongly inside source paragraph (likely fabricated or paraphrased).")
                 st.markdown(
                     f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
                     f"padding:12px 14px; line-height:1.55;'>"
-                    f"<strong>Source Advisory Text (Highlighted Receipt):</strong><br/>{highlighted_src}"
+                    f"<strong>Source Paragraph (Highlighted Receipt):</strong><br/>{highlighted_src}"
                     f"</div>",
                     unsafe_allow_html=True,
                 )

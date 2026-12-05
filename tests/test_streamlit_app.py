@@ -28,9 +28,21 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "config.sync_streamlit_secrets()" in source
     assert "Pipeline Walkthrough" in source
     assert "1. Test Prompt" in source
-    assert "2. Step-by-Step Pipeline Diagram" in source
+    assert "2. Step-by-Step Pipeline Flowchart" in source
     assert "3. Final Output Comparisons" in source
-    assert "build_pipeline_diagram_html" in source
+
+    # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
+    for stage_box in (
+        "Split Reports (Stage 0)",
+        "Pull Claims + Receipts (Stage 1)",
+        "Fact-Check Quotes & IDs (Stage 2)",
+        "Score Confidence (Stage 3)",
+        "Write the Profile (Stage 4)",
+        "Measure Results (Stage 5)",
+    ):
+        assert stage_box in source
+    assert "<svg" not in source
+
     assert "Blind Human Annotation Studio" in source
     assert "Calibration & Ablation Metrics" in source
 

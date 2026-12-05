@@ -1,0 +1,17 @@
+# AA23-144a: People's Republic of China State-Sponsored Cyber Actor Living off the Land to Evade Detection
+Joint Cybersecurity Advisory issued by CISA, NSA, and FBI. Primary Threat Actor: Volt Typhoon (also tracked as Vanguard Panda and Bronze Silhouette).
+
+## Executive Summary and Attribution
+CISA, NSA, and FBI observed Volt Typhoon maintaining persistent, stealthy access across critical infrastructure networks since at least mid-2021. The actors rely heavily on living-off-the-land techniques using built-in operating system utilities rather than deploying custom malware binaries.
+
+Authoring agencies assess with moderate confidence that this group prioritizes operational security by blending into normal Windows administrative activity.
+
+## Living-off-the-Land Credential Access and Discovery
+Following initial access via internet-facing Fortinet FortiGuard devices, the actors used valid domain administrator credentials (T1078) to move laterally across victim enterprise networks. Observed commands documented Volt Typhoon invoking ntdsutil.exe and WMIC to create installation media and dump Active Directory NTDS.dit credential databases (T1003.003).
+
+The actors executed PowerShell scripts (T1059.001) and Windows Command Shell utilities (T1059.003) to enumerate domain controllers, active network sessions, and local group memberships (T1087.002).
+
+## Proxy Infrastructure and Operational Relays
+Volt Typhoon established encrypted network tunnels using built-in Windows netsh interface portproxy commands (T1090) to route management traffic across segmented enclaves. The actors likely route initial command-and-control traffic through compromised small office and home office (SOHO) routers, including end-of-life Cisco RV320 and Netgear ProSAFE appliances (T1090.002).
+
+Authoring agencies note that attribution of individual SOHO relay nodes remains challenging because compromised devices frequently rotate between multiple operators.

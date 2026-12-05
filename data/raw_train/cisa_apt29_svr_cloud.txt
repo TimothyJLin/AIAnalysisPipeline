@@ -1,0 +1,13 @@
+# AA24-057a: SVR Cyber Actors Adapt Tactics for Initial Cloud Access
+Joint Advisory by CISA, NSA, and FBI detailing APT29 (Midnight Blizzard / Cozy Bear), attributed to Russia's Foreign Intelligence Service (SVR).
+
+## Initial Access via Password Spraying and Brute Force
+CISA and partner agencies observed APT29 conducting large-scale password spraying campaigns (T1110.003) against cloud identity providers to compromise service accounts lacking multifactor authentication. The actors also leveraged dormant test tenant accounts (T1078) to establish initial footholds without triggering enterprise alerting.
+
+## Cloud Token Theft and Residential Proxy Infrastructure
+APT29 stole OAuth access tokens and session cookies (T1528) to access victim Microsoft 365 mailboxes and corporate repositories. The actors likely route authentication requests through commercial residential proxy networks (T1090.002) to blend into expected geographic login baselines.
+
+Private sector industry reporting suggests Midnight Blizzard may also target on-premises VMware ESXi hosts, though authoring agencies have not independently confirmed this activity in joint incident response engagements.
+
+## Victimology and Strategic Espionage Goals
+Authoring agencies assess with high confidence that APT29 targets government ministries, diplomatic entities, defense contractors, and technology providers to collect long-term foreign intelligence.

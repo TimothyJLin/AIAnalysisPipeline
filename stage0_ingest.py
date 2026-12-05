@@ -18,6 +18,62 @@ def _clean_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def strip_html_to_plain_text(text: str) -> str:
+    """Strip any HTML tags, scripts, or CSS blocks down to clean plain text."""
+    if "<" in text and ">" in text:
+        soup = BeautifulSoup(text, "html.parser")
+        for noisy in soup(["script", "style", "nav", "footer", "noscript"]):
+            noisy.decompose()
+        lines = [ln.strip() for ln in soup.get_text("\n").splitlines() if ln.strip()]
+        return "\n".join(lines)
+    return text.strip()
+
+
+def parse_text_sections(txt_path: Path) -> tuple[str, str, list[tuple[str, str]]]:
+    """Parse a plain-text or markdown advisory into (doc_title, doc_preamble, sections)."""
+    raw_content = txt_path.read_text(encoding="utf-8")
+    cleaned_content = strip_html_to_plain_text(raw_content)
+
+    doc_title = txt_path.stem
+    preamble_parts: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    current_title = "Overview"
+    current_paras: list[str] = []
+    seen_section = False
+
+    for line in cleaned_content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("# ") and doc_title == txt_path.stem:
+            doc_title = stripped[2:].strip()
+            continue
+        if stripped.startswith("## "):
+            seen_section = True
+            if current_paras:
+                sections.append((current_title, current_paras))
+                current_paras = []
+            current_title = stripped[3:].strip()
+            continue
+
+        if not seen_section:
+            preamble_parts.append(stripped)
+        else:
+            current_paras.append(stripped)
+
+    if current_paras:
+        sections.append((current_title, current_paras))
+
+    if not sections and preamble_parts:
+        sections.append(("Overview", preamble_parts))
+
+    doc_preamble = " ".join(preamble_parts) if preamble_parts else doc_title
+    chunked: list[tuple[str, str]] = []
+    for sec_title, paras in sections:
+        chunked.extend(_split_long_section(sec_title, paras))
+    return doc_title, doc_preamble, chunked
+
+
 def _split_long_section(
     section_title: str,
     paragraphs: list[str],
@@ -219,7 +275,9 @@ def read_raw_advisories_text(input_dir: Path) -> dict[str, str]:
         if not path.is_file():
             continue
         suffix = path.suffix.lower()
-        if suffix in {".html", ".htm"}:
+        if suffix in {".txt", ".md"}:
+            title, preamble, sections = parse_text_sections(path)
+        elif suffix in {".html", ".htm"}:
             title, preamble, sections = parse_html_sections(path)
         elif suffix == ".pdf":
             title, preamble, sections = parse_pdf_sections(path)
@@ -231,9 +289,11 @@ def read_raw_advisories_text(input_dir: Path) -> dict[str, str]:
 
 
 def ingest_file(file_path: Path, llm: LLMBackend) -> list[ContextualChunk]:
-    """Ingest a single HTML or PDF advisory into ContextualChunk objects."""
+    """Ingest a single TXT, MD, HTML, or PDF advisory into ContextualChunk objects."""
     suffix = file_path.suffix.lower()
-    if suffix in {".html", ".htm"}:
+    if suffix in {".txt", ".md"}:
+        doc_title, doc_preamble, sections = parse_text_sections(file_path)
+    elif suffix in {".html", ".htm"}:
         doc_title, doc_preamble, sections = parse_html_sections(file_path)
     elif suffix == ".pdf":
         doc_title, doc_preamble, sections = parse_pdf_sections(file_path)
@@ -264,12 +324,12 @@ def ingest_file(file_path: Path, llm: LLMBackend) -> list[ContextualChunk]:
 
 
 def ingest_directory(input_dir: Path, llm: LLMBackend) -> list[ContextualChunk]:
-    """Ingest all HTML and PDF advisories in input_dir into ContextualChunk objects."""
+    """Ingest all TXT, MD, HTML, and PDF advisories in input_dir into ContextualChunk objects."""
     if not input_dir.exists():
         raise FileNotFoundError(f"Advisory directory does not exist: {input_dir}")
 
     all_chunks: list[ContextualChunk] = []
     for path in sorted(input_dir.iterdir()):
-        if path.is_file() and path.suffix.lower() in {".html", ".htm", ".pdf"}:
+        if path.is_file() and path.suffix.lower() in {".txt", ".md", ".html", ".htm", ".pdf"}:
             all_chunks.extend(ingest_file(path, llm))
     return all_chunks

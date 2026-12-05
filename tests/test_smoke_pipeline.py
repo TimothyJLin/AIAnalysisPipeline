@@ -13,7 +13,13 @@ import config
 from llm_client import MockCTILLMClient
 from run_pipeline import run_baseline, run_eval, run_grounded
 from schemas import AtomicClaim, ContextualChunk, DeterministicCheckDetail
-from stage0_ingest import ingest_file, parse_html_sections, parse_pdf_sections
+from stage0_ingest import (
+    ingest_file,
+    parse_html_sections,
+    parse_pdf_sections,
+    parse_text_sections,
+    strip_html_to_plain_text,
+)
 from stage2_deterministic import (
     MitreStixIndex,
     check_claim_deterministic,
@@ -40,10 +46,28 @@ def test_strict_model_separation(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_html_and_pdf_ingest(tmp_path: Path) -> None:
     llm = MockCTILLMClient()
-    html_file = config.RAW_TEST_DIR / "cisa_aa23_144a_volt_typhoon_lotl.html"
-    title, _, sections = parse_html_sections(html_file)
+    txt_file = config.RAW_TEST_DIR / "cisa_aa23_144a_volt_typhoon_lotl.txt"
+    title, _, sections = parse_text_sections(txt_file)
     assert "AA23-144a" in title
     assert len(sections) >= 3
+
+    # Verify HTML + CSS tags are stripped cleanly to plain text
+    html_sample = (
+        "<html><head><style>body { color: red; }</style></head>"
+        "<body><h1>Volt Typhoon HTML Sample</h1><h2>Capabilities</h2>"
+        "<p>CISA observed Volt Typhoon invoking ntdsutil.exe (T1003.003).</p></body></html>"
+    )
+    stripped = strip_html_to_plain_text(html_sample)
+    assert "color: red" not in stripped
+    assert "<p>" not in stripped
+    assert "Volt Typhoon HTML Sample" in stripped
+
+    html_file = tmp_path / "sample.html"
+    html_file.write_text(html_sample, encoding="utf-8")
+    h_title, _, h_sections = parse_html_sections(html_file)
+    assert h_title == "Volt Typhoon HTML Sample"
+    assert len(h_sections) == 1
+    assert "color: red" not in h_sections[0][1]
 
     # Build a synthetic 1-page PDF using PyMuPDF and verify PDF section parsing
     pdf_path = tmp_path / "sample_advisory.pdf"
