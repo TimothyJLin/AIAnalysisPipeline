@@ -141,3 +141,23 @@ def test_default_target_is_salt_typhoon() -> None:
     assert config.TARGET_TEST_ACTOR == "Salt Typhoon" or config.TARGET_TEST_ACTOR  # env may override
     assert "redmike" in config.ACTOR_ALIASES["Salt Typhoon"]
     assert set(config.CONTESTED_ALIASES["Salt Typhoon"]) <= set(config.ACTOR_ALIASES["Salt Typhoon"])
+
+
+def test_html_parser_drops_related_posts(tmp_path: Path) -> None:
+    """Vendor pages append posts about OTHER actors; they must not be ingested as this source."""
+    from stage0_ingest import parse_html_sections
+
+    body = " ".join(["Salt Typhoon used stolen credentials to access core routers."] * 60)
+    html = (
+        "<html><body><main><article><h1>Weathering the storm</h1>"
+        f"<h2>Summary</h2><p>{body}</p>"
+        "<h2>Related articles</h2><p>UAT-12643: Suspected North Korea-aligned group steals wallets.</p>"
+        "</article><aside><h3>Popular</h3><p>VOLTA infostealer profiles victims.</p></aside>"
+        "<section><h3>Recent posts</h3><p>Another actor report.</p></section></main></body></html>"
+    )
+    path = tmp_path / "s06_example.html"
+    path.write_text(html, encoding="utf-8")
+    _, _, sections = parse_html_sections(path)
+    text = " ".join(t for _, t in sections)
+    assert "stolen credentials" in text
+    assert "North Korea" not in text and "VOLTA" not in text and "Another actor" not in text

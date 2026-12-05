@@ -102,12 +102,47 @@ def _split_long_section(
     return chunks
 
 
+# Headings that start page boilerplate (links to other reports, author bios, vendor blurbs).
+_STOP_HEADINGS = re.compile(
+    r"^(related (articles|posts|content|reading|research)|recent (posts|articles)|more from|"
+    r"from the same authors|in the same category|you (may|might) also like|latest (posts|news|research)|"
+    r"read more|authors?|about eset|about trend micro|share this|subscribe)\b",
+    re.IGNORECASE,
+)
+
+
+# Short paragraphs/list items that mark the start of trailing link lists (narrower than headings,
+# since "Authors"/"Read more" also appear inside bylines near the top of an article).
+_STOP_PARAGRAPHS = re.compile(
+    r"^(from the same authors|in the same category|related (articles|posts|content)|great webinars)$",
+    re.IGNORECASE,
+)
+
+
+def _content_root(soup: BeautifulSoup):
+    """Pick the element holding the article itself, not the whole page.
+
+    Vendor blogs append "related posts" about OTHER actors after the article (Talos, ESET).
+    Because the actor check can pass at document level, that text must not be ingested.
+    Use the largest <article> when it holds most of the page's text; otherwise <main>/<body>.
+    """
+    page = soup.find("main") or soup.body or soup
+    page_words = len(page.get_text(" ", strip=True).split()) or 1
+    articles = soup.find_all("article")
+    if articles:
+        best = max(articles, key=lambda a: len(a.get_text(" ", strip=True).split()))
+        best_words = len(best.get_text(" ", strip=True).split())
+        if best_words >= 300 and best_words >= 0.6 * page_words:
+            return best
+    return page
+
+
 def parse_html_sections(html_path: Path) -> tuple[str, str, list[tuple[str, str]]]:
     """Parse an HTML advisory into (doc_title, doc_preamble, [(section_title, section_text)])."""
     html_content = html_path.read_text(encoding="utf-8")
     soup = BeautifulSoup(html_content, "html.parser")
 
-    for noisy in soup(["script", "style", "nav", "footer", "noscript"]):
+    for noisy in soup(["script", "style", "nav", "footer", "noscript", "aside", "form"]):
         noisy.decompose()
 
     title_tag = soup.find("h1") or soup.find("title")
@@ -124,12 +159,14 @@ def parse_html_sections(html_path: Path) -> tuple[str, str, list[tuple[str, str]
     current_title = "Overview"
     current_paras: list[str] = []
 
-    root = soup.find("main") or soup.body or soup
+    root = _content_root(soup)
     for el in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "tr"]):
         if el.name in {"h1", "h2", "h3", "h4"}:
             heading_text = _clean_whitespace(el.get_text(" ", strip=True))
             if not heading_text:
                 continue
+            if _STOP_HEADINGS.match(heading_text):
+                break
             if current_paras:
                 sections.append((current_title, current_paras))
                 current_paras = []
@@ -139,6 +176,9 @@ def parse_html_sections(html_path: Path) -> tuple[str, str, list[tuple[str, str]
             if el.name == "tr" and el.find_parent("table") is None:
                 continue
             text = _clean_whitespace(el.get_text(" ", strip=True))
+            first_line = text.split("\n", 1)[0]
+            if len(first_line) <= 60 and _STOP_PARAGRAPHS.match(first_line.strip()):
+                break
             if text and text != doc_title:
                 current_paras.append(text)
 
