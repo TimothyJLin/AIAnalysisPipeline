@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import ast
 import py_compile
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 import config
+from llm_client import MockCTILLMClient
+from run_pipeline import run_baseline, run_grounded
+from schemas import PipelineRunBundle
 from stage5_evaluate import build_side_by_side_reliability_figure, compute_cohen_kappa
 
 
@@ -26,6 +31,7 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "st.status(" in source
     assert "st.tabs(" in source
     assert "config.sync_streamlit_secrets()" in source
+    assert "ensure_default_cached_bundles" in source
     assert "Pipeline Walkthrough" in source
     assert "1. Test Prompt" in source
     assert "2. Step-by-Step Pipeline Flowchart" in source
@@ -45,6 +51,35 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
 
     assert "Blind Human Annotation Studio" in source
     assert "Calibration & Ablation Metrics" in source
+
+
+def test_auto_bundle_bootstrap_populates_missing_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifacts_dir = tmp_path / "artifacts"
+    human_csv = tmp_path / "human_eval_template.csv"
+    stix_path = tmp_path / "mitre_enterprise.json"
+
+    monkeypatch.setattr(config, "ARTIFACTS_DIR", artifacts_dir)
+    monkeypatch.setattr(config, "HUMAN_EVAL_CSV_PATH", human_csv)
+    monkeypatch.setattr(config, "MITRE_STIX_PATH", stix_path)
+
+    mock_llm = MockCTILLMClient()
+    run_grounded(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
+    run_baseline(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
+
+    grounded_path = artifacts_dir / "grounded_bundle.json"
+    baseline_path = artifacts_dir / "baseline_bundle.json"
+    assert grounded_path.exists()
+    assert baseline_path.exists()
+    assert human_csv.exists()
+
+    g_bundle = PipelineRunBundle.model_validate_json(grounded_path.read_text(encoding="utf-8"))
+    b_bundle = PipelineRunBundle.model_validate_json(baseline_path.read_text(encoding="utf-8"))
+    assert g_bundle.backend == "mock"
+    assert b_bundle.backend == "mock"
+    assert len(g_bundle.claims) > 0
+    assert len(b_bundle.claims) > 0
 
 
 def test_sync_streamlit_secrets_fallback() -> None:

@@ -19,8 +19,9 @@ import streamlit as st
 from rapidfuzz import fuzz
 
 import config
-from corpus import doc_attribution
-from llm_client import get_llm_backend, has_live_api_keys
+from corpus import corpus_files, doc_attribution
+from llm_client import MockCTILLMClient, get_llm_backend, has_live_api_keys
+from run_pipeline import run_baseline, run_grounded
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text, strip_html_to_plain_text
 from stage1_extract import extract_all_claims
@@ -201,6 +202,32 @@ def _get_bundle_from_disk(mode: str) -> PipelineRunBundle | None:
         return None
     raw = load_cached_bundle_dict(str(path), path.stat().st_mtime)
     return PipelineRunBundle.model_validate(raw) if raw else None
+
+
+def ensure_default_cached_bundles() -> tuple[PipelineRunBundle | None, PipelineRunBundle | None]:
+    """Ensure grounded and baseline cached bundles exist on disk (bootstrapping mock smoke cache if missing)."""
+    grounded = _get_bundle_from_disk("grounded")
+    baseline = _get_bundle_from_disk("baseline")
+    if grounded is not None and baseline is not None:
+        return grounded, baseline
+
+    source_dir = (
+        config.RAW_TEST_DIR
+        if config.RAW_TEST_DIR.exists() and corpus_files(config.RAW_TEST_DIR)
+        else config.SYNTHETIC_FIXTURES_DIR
+    )
+    with st.spinner(f"Initializing cached {config.TARGET_TEST_ACTOR} demo bundles on first launch..."):
+        mock_llm = MockCTILLMClient()
+        if grounded is None:
+            run_grounded(actor=config.TARGET_TEST_ACTOR, input_dir=source_dir, llm=mock_llm)
+            load_cached_bundle_dict.clear()
+            load_cached_csv_rows.clear()
+        if baseline is None:
+            run_baseline(actor=config.TARGET_TEST_ACTOR, input_dir=source_dir, llm=mock_llm)
+            load_cached_bundle_dict.clear()
+            load_cached_csv_rows.clear()
+
+    return _get_bundle_from_disk("grounded"), _get_bundle_from_disk("baseline")
 
 
 def _enrich_csv_rows_with_chunks(
@@ -385,8 +412,7 @@ with st.sidebar:
             st.rerun()
 
 
-cached_grounded = _get_bundle_from_disk("grounded")
-cached_baseline = _get_bundle_from_disk("baseline")
+cached_grounded, cached_baseline = ensure_default_cached_bundles()
 
 if "custom_bundles" not in st.session_state:
     st.session_state["custom_bundles"] = {}

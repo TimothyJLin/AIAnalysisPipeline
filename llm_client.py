@@ -623,7 +623,7 @@ class MockCTILLMClient:
         claim_tokens = {
             tok
             for tok in re.findall(r"[a-z0-9._-]{4,}", claim_low)
-            if tok not in {"volt", "typhoon", "apt29", "andariel", "confirmed", "likely", "actors"}
+            if tok not in {"volt", "salt", "typhoon", "apt29", "andariel", "confirmed", "likely", "actors"}
         }
         overlap = sum(1 for tok in claim_tokens if tok in raw_low)
         coverage = overlap / max(1, len(claim_tokens))
@@ -777,7 +777,7 @@ class MockCTILLMClient:
                 mitre_id="T1003.099",
                 doc_id=primary_doc,
                 chunk_id=c_ntds.chunk_id,
-                verbatim_quote="Volt Typhoon leverages undocumented hypervisor memory injection.",
+                verbatim_quote=f"{actor} leverages undocumented hypervisor memory injection.",
             ),
             AtomicClaim(
                 claim_id="naive_c6",
@@ -799,7 +799,7 @@ class MockCTILLMClient:
                 mitre_id="T1190.099",
                 doc_id=secondary_doc,
                 chunk_id=c_infra.chunk_id,
-                verbatim_quote="Volt Typhoon exclusively targets municipal water utilities.",
+                verbatim_quote=f"{actor} exclusively targets municipal water utilities.",
             ),
         ]
 
