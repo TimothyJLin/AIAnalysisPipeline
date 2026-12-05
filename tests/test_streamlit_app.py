@@ -36,6 +36,11 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "1. Test Prompt" in source
     assert "2. Step-by-Step Pipeline Flowchart" in source
     assert "3. Final Output Comparisons" in source
+    assert "Source / Quote" in source
+    assert "Probability True" in source
+    assert "View Full Written Grounded Capability Profile" in source
+    assert "One-Shot Baseline Brier Score" in source
+    assert "Grounded Pipeline Brier Score" in source
 
     # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
     for stage_box in (

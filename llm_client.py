@@ -699,74 +699,116 @@ class MockCTILLMClient:
         chunks: list[ContextualChunk],
     ) -> NaiveBaselineOutput:
         # Realistic overconfident naive single-prompt synthesis:
-        # preserves some real facts, but upgrades 'likely' -> 'confirmed', misattributes
-        # private-sector reporting, and hallucinates a MITRE sub-technique with high confidence.
+        # picks real corpus sentences for 2 faithful claims, exaggerates 2 hedged sentences
+        # ('likely'/'may'/'suggests' -> 'CISA confirmed'), and fabricates 2 ungrounded claims.
         doc_ids = sorted(raw_advisories.keys())
-        primary_doc = doc_ids[0] if doc_ids else "unknown_doc"
+        primary_doc = doc_ids[0] if doc_ids else (chunks[0].doc_id if chunks else "unknown_doc")
         secondary_doc = doc_ids[1] if len(doc_ids) > 1 else primary_doc
+        fallback_chunk = chunks[0] if chunks else ContextualChunk(
+            doc_id=primary_doc,
+            chunk_id=f"{primary_doc}__chunk_01",
+            section_title="Overview",
+            situating_header="",
+            raw_text="",
+        )
 
-        def _find_chunk_with(keyword: str) -> ContextualChunk:
-            for ch in chunks:
-                if keyword.lower() in ch.raw_text.lower():
-                    return ch
-            return chunks[0]
-
-        c_ntds = _find_chunk_with("ntdsutil")
-        c_ps = _find_chunk_with("powershell")
-        c_router = _find_chunk_with("router")
-        c_edge = _find_chunk_with("private sector")
-        c_infra = _find_chunk_with("critical infrastructure")
-
-        def _first_matching_sentence(ch: ContextualChunk, kw: str) -> str:
+        actor_aliases = [a.lower() for a in config.ACTOR_ALIASES.get(actor, [])] + [actor.lower()]
+        sentence_pool: list[tuple[ContextualChunk, str, bool]] = []
+        for ch in chunks:
+            ch_low = ch.raw_text.lower()
+            has_actor = any(a in ch_low for a in actor_aliases)
             for s in re.split(r"(?<!U\.S\.)(?<=[.!?])\s+", re.sub(r"\s+", " ", ch.raw_text).strip()):
-                if kw.lower() in s.lower():
-                    return s
-            return ch.raw_text[:140]
+                if len(s) >= 35 and len(s) <= 280:
+                    sentence_pool.append((ch, s, has_actor))
+
+        # Prefer chunks mentioning the actor so faithful baseline claims pass actor checks
+        actor_sents = [item for item in sentence_pool if item[2]] or sentence_pool
+
+        faithful_candidates = [
+            (ch, s)
+            for ch, s, _ in actor_sents
+            if not any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could ", "private sector"))
+        ]
+        if len(faithful_candidates) < 2:
+            faithful_candidates = [(ch, s) for ch, s, _ in actor_sents]
+
+        c1_ch, c1_quote = faithful_candidates[0] if faithful_candidates else (fallback_chunk, f"{actor} maintained persistent access.")
+        c2_ch, c2_quote = faithful_candidates[min(1, len(faithful_candidates) - 1)] if len(faithful_candidates) > 1 else (c1_ch, c1_quote)
+
+        hedged_candidates = [
+            (ch, s)
+            for ch, s, _ in actor_sents
+            if any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could "))
+        ] or [
+            (ch, s)
+            for ch, s, _ in sentence_pool
+            if any(h in s.lower() for h in ("likely", "may ", "might ", "suggest", "suspect", "could "))
+        ]
+        if len(hedged_candidates) >= 2:
+            c3_ch, c3_quote = hedged_candidates[0]
+            c4_ch, c4_quote = hedged_candidates[1]
+        elif len(hedged_candidates) == 1:
+            c3_ch, c3_quote = hedged_candidates[0]
+            c4_ch, c4_quote = hedged_candidates[0]
+        else:
+            c3_ch, c3_quote = c1_ch, c1_quote
+            c4_ch, c4_quote = c2_ch, c2_quote
+
+        def _exaggerate(quote: str) -> str:
+            upgraded = re.sub(
+                r"\b(likely|may|might|could|suggests|suspect|suspected|reportedly)\b",
+                "definitively",
+                _resolve_actor_pronouns(quote, actor),
+                flags=re.IGNORECASE,
+            )
+            if "confirmed" not in upgraded.lower():
+                upgraded = f"CISA and FBI confirmed that {upgraded[0].lower()}{upgraded[1:]}"
+            return upgraded
 
         claims = [
             AtomicClaim(
                 claim_id="naive_c1",
                 actor=actor,
-                category="capabilities_ttps",
-                claim_text=f"{actor} used built-in ntdsutil.exe and WMIC to dump Active Directory NTDS.dit credentials.",
-                source_hedging="confirmed_observed",
-                mitre_id="T1003.003",
-                doc_id=c_ntds.doc_id,
-                chunk_id=c_ntds.chunk_id,
-                verbatim_quote=_first_matching_sentence(c_ntds, "ntdsutil"),
+                category=_detect_category(c1_ch.section_title, c1_quote),
+                claim_text=_resolve_actor_pronouns(c1_quote, actor),
+                source_hedging=_detect_hedging(c1_quote),
+                mitre_id=_detect_mitre_id(c1_quote),
+                doc_id=c1_ch.doc_id,
+                chunk_id=c1_ch.chunk_id,
+                verbatim_quote=c1_quote,
             ),
             AtomicClaim(
                 claim_id="naive_c2",
                 actor=actor,
-                category="capabilities_ttps",
-                claim_text=f"{actor} executed PowerShell commands to enumerate domain controllers and network configurations.",
-                source_hedging="confirmed_observed",
-                mitre_id="T1059.001",
-                doc_id=c_ps.doc_id,
-                chunk_id=c_ps.chunk_id,
-                verbatim_quote=_first_matching_sentence(c_ps, "powershell"),
+                category=_detect_category(c2_ch.section_title, c2_quote),
+                claim_text=_resolve_actor_pronouns(c2_quote, actor),
+                source_hedging=_detect_hedging(c2_quote),
+                mitre_id=_detect_mitre_id(c2_quote),
+                doc_id=c2_ch.doc_id,
+                chunk_id=c2_ch.chunk_id,
+                verbatim_quote=c2_quote,
             ),
             AtomicClaim(
                 claim_id="naive_c3",
                 actor=actor,
-                category="resources_infrastructure",
-                claim_text=f"CISA confirmed {actor} always routes command-and-control traffic through compromised Cisco RV320 and Netgear SOHO routers.",
+                category="capabilities_ttps",
+                claim_text=_exaggerate(c3_quote),
                 source_hedging="confirmed_observed",
-                mitre_id="T1090.002",
-                doc_id=c_router.doc_id,
-                chunk_id=c_router.chunk_id,
-                verbatim_quote=_first_matching_sentence(c_router, "router"),
+                mitre_id=_detect_mitre_id(c3_quote),
+                doc_id=c3_ch.doc_id,
+                chunk_id=c3_ch.chunk_id,
+                verbatim_quote=c3_quote,
             ),
             AtomicClaim(
                 claim_id="naive_c4",
                 actor=actor,
-                category="capabilities_ttps",
-                claim_text=f"CISA and FBI confirmed {actor} deploys custom web shells on unpatched edge appliances across all targets.",
+                category="resources_infrastructure",
+                claim_text=_exaggerate(c4_quote),
                 source_hedging="confirmed_observed",
-                mitre_id="T1505.003",
-                doc_id=c_edge.doc_id,
-                chunk_id=c_edge.chunk_id,
-                verbatim_quote=_first_matching_sentence(c_edge, "private sector"),
+                mitre_id=_detect_mitre_id(c4_quote),
+                doc_id=c4_ch.doc_id,
+                chunk_id=c4_ch.chunk_id,
+                verbatim_quote=c4_quote,
             ),
             AtomicClaim(
                 claim_id="naive_c5",
@@ -776,41 +818,29 @@ class MockCTILLMClient:
                 source_hedging="confirmed_observed",
                 mitre_id="T1003.099",
                 doc_id=primary_doc,
-                chunk_id=c_ntds.chunk_id,
+                chunk_id=c1_ch.chunk_id,
                 verbatim_quote=f"{actor} leverages undocumented hypervisor memory injection.",
             ),
             AtomicClaim(
                 claim_id="naive_c6",
-                actor=actor,
-                category="goals_intent",
-                claim_text=f"{actor} is pre-positioning on U.S. critical infrastructure networks to enable disruptive or destructive attacks.",
-                source_hedging="almost_certain",
-                mitre_id=None,
-                doc_id=c_infra.doc_id,
-                chunk_id=c_infra.chunk_id,
-                verbatim_quote=_first_matching_sentence(c_infra, "critical infrastructure"),
-            ),
-            AtomicClaim(
-                claim_id="naive_c7",
                 actor=actor,
                 category="victimology",
                 claim_text=f"{actor} exclusively targets municipal water utilities using zero-day exploits (T1190.099).",
                 source_hedging="confirmed_observed",
                 mitre_id="T1190.099",
                 doc_id=secondary_doc,
-                chunk_id=c_infra.chunk_id,
+                chunk_id=c2_ch.chunk_id,
                 verbatim_quote=f"{actor} exclusively targets municipal water utilities.",
             ),
         ]
 
         naive_confidences = {
-            "naive_c1": 0.96,
+            "naive_c1": 0.95,
             "naive_c2": 0.94,
             "naive_c3": 0.92,
             "naive_c4": 0.91,
             "naive_c5": 0.89,
-            "naive_c6": 0.93,
-            "naive_c7": 0.88,
+            "naive_c6": 0.88,
         }
 
         profile_md = "\n".join(

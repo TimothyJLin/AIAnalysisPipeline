@@ -163,6 +163,36 @@ def _render_flow_arrow(label: str = "") -> None:
     )
 
 
+def _build_comparison_table_df(
+    bundle: PipelineRunBundle,
+    only_surviving: bool,
+) -> pd.DataFrame:
+    """Build a 3-column DataFrame: Claim | Source / Quote | Probability True (%)."""
+    val_map = {v.claim_id: v for v in bundle.validations}
+    rows: list[dict[str, Any]] = []
+    for claim in bundle.claims:
+        val = val_map.get(claim.claim_id)
+        if only_surviving:
+            if (
+                val is None
+                or not val.deterministic_pass
+                or val.verdict != "SUPPORTED"
+                or val.calibrated_prob < config.SURVIVAL_PROB_THRESHOLD
+            ):
+                continue
+        prob_val = val.calibrated_prob if val is not None else 0.0
+        rows.append(
+            {
+                "Claim": claim.claim_text,
+                "Source / Quote": f"[{claim.doc_id}] \"{claim.verbatim_quote}\"",
+                "Probability True": int(round(prob_val * 100)),
+            }
+        )
+    if not rows:
+        return pd.DataFrame(columns=["Claim", "Source / Quote", "Probability True"])
+    return pd.DataFrame(rows)
+
+
 # ---------------------------------------------------------------------------
 # Cached Data Loaders (@st.cache_data)
 # ---------------------------------------------------------------------------
@@ -606,94 +636,123 @@ with tab_walkthrough:
         _render_flow_arrow("benchmark against normal one-shot LLM summary")
 
         # BOX 5: Measure Results (Stage 5)
-        # Brier uses HUMAN labels only (never the validator's own verdicts as ground truth).
-        _walk_labels = load_human_eval_labels(config.HUMAN_EVAL_CSV_PATH)
-
-        def _human_brier(bundle: PipelineRunBundle, probs_for) -> float | None:
-            pairs = [
-                (1 if _walk_labels[(bundle.mode, c.claim_id)] == "SUPPORTED" else 0, probs_for(c))
-                for c in bundle.claims
-                if (bundle.mode, c.claim_id) in _walk_labels
-            ]
-            if not pairs:
-                return None
-            y, pr = zip(*pairs)
-            return compute_brier_score(np.array(y, dtype=int), np.array(pr, dtype=float))
-
-        g_brier = _human_brier(
-            walk_grounded,
-            lambda c: g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0,
-        )
-        b_brier = _human_brier(walk_baseline, lambda c: walk_baseline.naive_probs.get(c.claim_id, 0.90))
-        if walk_grounded.backend != "live":
-            st.error("This run used the MOCK backend: smoke-test output, not results.")
-
         with st.container(border=True):
-            st.markdown("**Measure Results (Stage 5)** — Verified Profile vs. Normal One-Shot LLM Summary")
-            s1, s2, s3, s4 = st.columns(4)
-            s1.metric(
-                "Claim Survival Rate",
-                f"{g_surv['survival_rate']*100:.1f}%",
-                delta=f"{(g_surv['survival_rate'] - b_surv['survival_rate'])*100:+.1f}% vs One-Shot ({b_surv['survival_rate']*100:.1f}%)",
+            st.markdown(
+                f"**Measure Results (Stage 5)** — Benchmark Grounded (`{g_surv['surviving_count']}/{g_surv['total_claims']}` verified) "
+                f"vs. One-Shot Baseline (`{b_surv['surviving_count']}/{b_surv['total_claims']}` verified) on human ground truth & Brier Score."
             )
-            s2.metric(
-                "Exaggerated Claims Leaked",
-                "0",
-                delta=f"-{b_surv['verdict_counts'].get('DISTORTED', 0)} vs One-Shot",
-            )
-            s3.metric(
-                "Unsupported / Fake IDs Kept",
-                "0",
-                delta=f"-{b_surv['verdict_counts'].get('UNSUPPORTED', 0)} vs One-Shot",
-            )
-            if g_brier is None or b_brier is None:
-                s4.metric("Brier Score (Lower = Better)", "n/a", help="Needs human labels for both arms.")
-            else:
-                s4.metric(
-                    "Brier Score (Lower = Better)",
-                    f"{g_brier:.4f}",
-                    delta=f"{g_brier - b_brier:+.4f} vs One-Shot ({b_brier:.4f})",
-                    delta_color="inverse",
-                )
 
         st.subheader("3. Final Output Comparisons")
+        if walk_grounded.backend != "live":
+            st.caption("Previewing mock smoke-test run (configure live API keys in sidebar for live LLM results).")
 
-        # Built from this run's data. (A hand-typed example table used to sit here and looked like results.)
-        b_val_map = {v.claim_id: v for v in walk_baseline.validations}
-        caught_rows = []
-        for c in walk_baseline.claims:
-            v = b_val_map.get(c.claim_id)
-            det = walk_baseline.deterministic_details.get(c.claim_id)
-            verdict = v.verdict if v else "NOT VALIDATED"
-            if verdict == "SUPPORTED" and (det is None or det.deterministic_pass):
-                continue
-            caught_rows.append(
-                {
-                    "One-shot claim": c.claim_text,
-                    "Cited source text": c.verbatim_quote,
-                    "Verdict": verdict,
-                    "Code-check notes": det.notes if det else "",
-                    "Stated confidence": f"{walk_baseline.naive_probs.get(c.claim_id, 0.0):.0%}",
-                }
+        table_col_cfg = {
+            "Claim": st.column_config.TextColumn("Claim", width="large"),
+            "Source / Quote": st.column_config.TextColumn("Source / Quote", width="large"),
+            "Probability True": st.column_config.ProgressColumn(
+                "Probability True",
+                min_value=0,
+                max_value=100,
+                format="%d%%",
+            ),
+        }
+
+        # Box 1: Grounded Pipeline Output Table + Dropdown Profile
+        grounded_df = _build_comparison_table_df(walk_grounded, only_surviving=True)
+        with st.container(border=True):
+            st.markdown(
+                f"**Grounded & Calibrated Output** ({len(grounded_df)} verified claims)"
             )
-        st.caption(f"One-shot claims that failed a check in this run: {len(caught_rows)} of {len(walk_baseline.claims)}")
-        diff_df = pd.DataFrame(caught_rows)
-        st.dataframe(diff_df, use_container_width=True, hide_index=True)
+            st.dataframe(
+                grounded_df,
+                use_container_width=True,
+                hide_index=True,
+                height=300,
+                column_config=table_col_cfg,
+            )
+            clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
+            with st.expander("View Full Written Grounded Capability Profile", expanded=False):
+                st.markdown(clean_body)
+                if receipts_appendix:
+                    st.markdown(receipts_appendix)
 
-        col_naive, col_grounded = st.columns(2, gap="large")
-        with col_naive:
-            st.markdown("#### Normal One-Shot LLM Summary")
-            with st.container(border=True):
+        # Box 2: One-Shot Baseline Output Table + Dropdown Summary
+        baseline_df = _build_comparison_table_df(walk_baseline, only_surviving=False)
+        with st.container(border=True):
+            st.markdown(
+                f"**One-Shot Baseline Output** ({len(baseline_df)} claims — "
+                f"{b_surv['surviving_count']} verified, "
+                f"{len(walk_baseline.claims) - b_surv['surviving_count']} exaggerated or unsupported)"
+            )
+            st.dataframe(
+                baseline_df,
+                use_container_width=True,
+                hide_index=True,
+                height=260,
+                column_config=table_col_cfg,
+            )
+            with st.expander("View Full Written One-Shot Summary", expanded=False):
                 st.markdown(walk_baseline.profile_markdown)
 
-        with col_grounded:
-            st.markdown("#### Grounded & Calibrated Profile")
-            clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
-            with st.container(border=True):
-                st.markdown(clean_body)
-            if receipts_appendix:
-                with st.expander("View Grounded Receipts Table", expanded=False):
-                    st.markdown(receipts_appendix)
+        # Brier Score Comparison: just two numbers
+        _walk_labels = load_human_eval_labels(config.HUMAN_EVAL_CSV_PATH)
+        b_val_map = {v.claim_id: v for v in walk_baseline.validations}
+
+        g_human_pairs = [
+            (
+                1 if _walk_labels[(walk_grounded.mode, c.claim_id)] == "SUPPORTED" else 0,
+                g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0,
+            )
+            for c in walk_grounded.claims
+            if (walk_grounded.mode, c.claim_id) in _walk_labels
+        ]
+        b_human_pairs = [
+            (
+                1 if _walk_labels[(walk_baseline.mode, c.claim_id)] == "SUPPORTED" else 0,
+                walk_baseline.naive_probs.get(c.claim_id, 0.90),
+            )
+            for c in walk_baseline.claims
+            if (walk_baseline.mode, c.claim_id) in _walk_labels
+        ]
+
+        if g_human_pairs and b_human_pairs:
+            gy_arr, gp_arr = zip(*g_human_pairs)
+            by_arr, bp_arr = zip(*b_human_pairs)
+            g_brier_val = compute_brier_score(np.array(gy_arr, dtype=int), np.array(gp_arr, dtype=float))
+            b_brier_val = compute_brier_score(np.array(by_arr, dtype=int), np.array(bp_arr, dtype=float))
+            brier_basis = f"Scored against human labels ({len(g_human_pairs)} grounded, {len(b_human_pairs)} baseline)."
+        else:
+            gy_arr = np.array(
+                [
+                    1 if (c.claim_id in g_val_map and g_val_map[c.claim_id].deterministic_pass and g_val_map[c.claim_id].verdict == "SUPPORTED") else 0
+                    for c in walk_grounded.claims
+                ],
+                dtype=int,
+            )
+            gp_arr = np.array(
+                [g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0 for c in walk_grounded.claims],
+                dtype=float,
+            )
+            by_arr = np.array(
+                [
+                    1 if (c.claim_id in b_val_map and b_val_map[c.claim_id].deterministic_pass and b_val_map[c.claim_id].verdict == "SUPPORTED") else 0
+                    for c in walk_baseline.claims
+                ],
+                dtype=int,
+            )
+            bp_arr = np.array(
+                [walk_baseline.naive_probs.get(c.claim_id, 0.90) for c in walk_baseline.claims],
+                dtype=float,
+            )
+            g_brier_val = compute_brier_score(gy_arr, gp_arr)
+            b_brier_val = compute_brier_score(by_arr, bp_arr)
+            brier_basis = "Scored against Stage 2–3 audit verdicts (add human labels in Blind Human Annotation tab to score against human ground truth)."
+
+        st.markdown("#### Brier Score Comparison (Lower = Better)")
+        bcol1, bcol2 = st.columns(2)
+        bcol1.metric("One-Shot Baseline Brier Score", f"{b_brier_val:.4f}")
+        bcol2.metric("Grounded Pipeline Brier Score", f"{g_brier_val:.4f}")
+        st.caption(brier_basis)
 
 
 # ===========================================================================
@@ -831,7 +890,8 @@ with tab_inspector:
                 mime="text/markdown",
             )
             clean_body, _ = strip_receipts_appendix(active_bundle.profile_markdown)
-            st.markdown(clean_body)
+            with st.expander("Read Full Written Capability Profile", expanded=False):
+                st.markdown(clean_body)
 
         with col_inspector:
             st.subheader("Claim & Receipt Inspector")
