@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import matplotlib
-
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.optimize import minimize
+from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, cohen_kappa_score
+from sklearn.model_selection import StratifiedKFold
 
 import config
 from schemas import AtomicClaim, PipelineRunBundle, ValidationResult, VerdictLiteral
@@ -558,3 +560,268 @@ def evaluate_runs(
         "reliability_curve_path": str(plot_path) if plot_series else None,
         "human_eval_csv_path": str(csv_path),
     }
+
+
+def evaluate_probability_estimator(
+    y_binary: np.ndarray,
+    probs: np.ndarray,
+    n_bins: int = 5,
+    label: str = "",
+) -> dict[str, Any]:
+    """Compute Accuracy (@0.5), Brier Score, ECE, and bin reliability curve arrays."""
+    y_int = (np.asarray(y_binary, dtype=float) >= 0.5).astype(int)
+    p_clip = np.clip(np.asarray(probs, dtype=float), 0.0, 1.0)
+    if len(y_int) == 0 or len(y_int) != len(p_clip):
+        raise ValueError("y_binary and probs must be non-empty arrays of identical length.")
+
+    accuracy = float(np.mean((p_clip >= 0.5).astype(int) == y_int))
+    brier = compute_brier_score(y_int, p_clip)
+    ece = compute_ece(y_int, p_clip, n_bins=n_bins)
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    mean_pred: list[float] = []
+    emp_acc: list[float] = []
+    counts: list[int] = []
+    all_bins: list[dict[str, Any]] = []
+
+    for i in range(n_bins):
+        lo, hi = float(edges[i]), float(edges[i + 1])
+        mask = (p_clip >= lo) & (p_clip <= hi) if i == n_bins - 1 else (p_clip >= lo) & (p_clip < hi)
+        cnt = int(np.sum(mask))
+        if cnt > 0:
+            mp = float(np.mean(p_clip[mask]))
+            ea = float(np.mean(y_int[mask]))
+            mean_pred.append(mp)
+            emp_acc.append(ea)
+            counts.append(cnt)
+        else:
+            mp = None  # type: ignore[assignment]
+            ea = None  # type: ignore[assignment]
+        all_bins.append(
+            {
+                "bin_low": round(lo, 4),
+                "bin_high": round(hi, 4),
+                "mean_predicted_prob": mp,
+                "empirical_accuracy": ea,
+                "count": cnt,
+            }
+        )
+
+    return {
+        "label": label,
+        "accuracy": round(accuracy, 4),
+        "brier_score": round(brier, 4),
+        "ece": round(ece, 4),
+        "probs": [round(float(v), 6) for v in p_clip],
+        "mean_predicted_prob": mean_pred,
+        "empirical_accuracy": emp_acc,
+        "count": counts,
+        "reliability_bins": {
+            "bin_edges": [round(float(e), 4) for e in edges],
+            "mean_predicted_prob": mean_pred,
+            "empirical_accuracy": emp_acc,
+            "count": counts,
+            "all_bins": all_bins,
+        },
+    }
+
+
+def _fit_brier_logistic_weights(
+    Z_train: np.ndarray,
+    y_train: np.ndarray,
+    l2_reg: float = 1e-2,
+) -> tuple[np.ndarray, float]:
+    """Fit regularized logistic weights (w, b) minimizing exact Brier Score via L-BFGS-B."""
+    n_samples, n_features = Z_train.shape
+    base_rate = float(np.clip(np.mean(y_train), 1e-3, 1.0 - 1e-3))
+    init_bias = float(np.log(base_rate / (1.0 - base_rate)))
+    theta0 = np.zeros(n_features + 1, dtype=float)
+    theta0[-1] = init_bias
+
+    def _loss_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        w = theta[:-1]
+        b = float(theta[-1])
+        logits = np.clip(Z_train @ w + b, -35.0, 35.0)
+        p = expit(logits)
+        diff = p - y_train
+        loss = float(np.mean(diff * diff) + l2_reg * np.sum(w * w))
+        d_logits = (2.0 / max(1, n_samples)) * diff * p * (1.0 - p)
+        grad_w = Z_train.T @ d_logits + 2.0 * l2_reg * w
+        grad_b = float(np.sum(d_logits))
+        grad = np.concatenate([grad_w, np.array([grad_b], dtype=float)])
+        return loss, grad
+
+    res = minimize(_loss_and_grad, theta0, method="L-BFGS-B", jac=True)
+    theta_hat = res.x
+    return theta_hat[:-1], float(theta_hat[-1])
+
+
+def fit_predict_brier_calibrator(
+    X: np.ndarray,
+    y_binary: np.ndarray,
+    n_splits: int = 5,
+    l2_reg: float = 1e-2,
+) -> dict[str, Any]:
+    """Fit direct Brier-loss calibrator out-of-fold and compare 3 probability estimators."""
+    X_arr = np.asarray(X, dtype=float)
+    y_arr = (np.asarray(y_binary, dtype=float) >= 0.5).astype(float)
+    if X_arr.ndim != 2 or X_arr.shape[1] < 4:
+        raise ValueError("X must be 2D with at least 4 columns (features 0 and 3 hold NLI & LLM probs).")
+    if len(y_arr) != X_arr.shape[0]:
+        raise ValueError("X and y_binary must contain the same number of samples.")
+
+    pos_count = int(np.sum(y_arr >= 0.5))
+    neg_count = int(len(y_arr) - pos_count)
+    min_class = min(pos_count, neg_count)
+    if min_class < 2:
+        raise ValueError("At least 2 samples per class (SUPPORTED and non-SUPPORTED) are required.")
+
+    effective_splits = max(2, min(int(n_splits), min_class))
+    skf = StratifiedKFold(n_splits=effective_splits, shuffle=True, random_state=42)
+    oof_brier_probs = np.zeros(len(y_arr), dtype=float)
+
+    for train_idx, val_idx in skf.split(X_arr, y_arr.astype(int)):
+        X_tr = X_arr[train_idx]
+        mean = np.mean(X_tr, axis=0)
+        std = np.std(X_tr, axis=0)
+        safe_std = np.where(std < 1e-8, 1.0, std)
+        Z_tr = (X_tr - mean) / safe_std
+        Z_va = (X_arr[val_idx] - mean) / safe_std
+
+        w_hat, b_hat = _fit_brier_logistic_weights(Z_tr, y_arr[train_idx], l2_reg=l2_reg)
+        logits_va = np.clip(Z_va @ w_hat + b_hat, -35.0, 35.0)
+        oof_brier_probs[val_idx] = expit(logits_va)
+
+    # Full-dataset model strictly for inference on future unlabeled claims (never used in OOF metrics)
+    full_mean = np.mean(X_arr, axis=0)
+    full_std = np.std(X_arr, axis=0)
+    full_safe_std = np.where(full_std < 1e-8, 1.0, full_std)
+    w_full, b_full = _fit_brier_logistic_weights(
+        (X_arr - full_mean) / full_safe_std,
+        y_arr,
+        l2_reg=l2_reg,
+    )
+
+    raw_llm_probs = np.clip(X_arr[:, 3], 0.0, 1.0)
+    zero_shot_nli_probs = np.clip(X_arr[:, 0], 0.0, 1.0)
+    brier_cal_probs = np.clip(oof_brier_probs, 0.0, 1.0)
+
+    raw_eval = evaluate_probability_estimator(
+        y_arr, raw_llm_probs, n_bins=5, label="Uncalibrated Raw LLM Confidence"
+    )
+    nli_eval = evaluate_probability_estimator(
+        y_arr, zero_shot_nli_probs, n_bins=5, label="Zero-Shot Frozen NLI Entailment"
+    )
+    cal_eval = evaluate_probability_estimator(
+        y_arr, brier_cal_probs, n_bins=5, label="Out-of-Fold Brier Calibrator"
+    )
+
+    return {
+        "n_samples": int(len(y_arr)),
+        "n_splits": int(effective_splits),
+        "y_binary": [float(v) for v in y_arr],
+        "raw_llm_prob": raw_eval,
+        "zero_shot_nli_prob": nli_eval,
+        "brier_calibrated_prob": cal_eval,
+        "estimators": {
+            "raw_llm_prob": raw_eval,
+            "zero_shot_nli_prob": nli_eval,
+            "brier_calibrated_prob": cal_eval,
+        },
+        "probabilities": {
+            "raw_llm_prob": raw_eval["probs"],
+            "zero_shot_nli_prob": nli_eval["probs"],
+            "brier_calibrated_prob": cal_eval["probs"],
+        },
+        "p_brier_calibrated": cal_eval["probs"],
+        "deployment_model": {
+            "weights": [float(v) for v in w_full],
+            "bias": float(b_full),
+            "scaler_mean": [float(v) for v in full_mean],
+            "scaler_std": [float(v) for v in full_safe_std],
+            "l2_reg": float(l2_reg),
+        },
+    }
+
+
+def build_three_way_calibration_figure(comparison: dict[str, Any]) -> plt.Figure:
+    """Plot 5-bin Reliability Diagrams for Raw LLM, Zero-Shot NLI, and Brier Calibrator."""
+    fig, ax = plt.subplots(figsize=(7.2, 5.2))
+    ax.plot([0, 1], [0, 1], "k--", linewidth=1.2, label="Perfect Calibration (y = x)")
+
+    specs = (
+        ("raw_llm_prob", "Raw LLM Confidence", "#dc2626", "s"),
+        ("zero_shot_nli_prob", "Zero-Shot Frozen NLI", "#d97706", "^"),
+        ("brier_calibrated_prob", "OOF Brier Calibrator", "#16a34a", "o"),
+    )
+    for key, short_name, color, marker in specs:
+        est = comparison[key]
+        xs = est["mean_predicted_prob"]
+        ys = est["empirical_accuracy"]
+        lbl = (
+            f"{short_name} (Acc={est['accuracy']:.2f}, "
+            f"Brier={est['brier_score']:.3f}, ECE={est['ece']:.3f})"
+        )
+        if xs and ys:
+            ax.plot(xs, ys, marker=marker, linewidth=2.2, color=color, label=lbl)
+
+    ax.set_title("Reliability Curves: Raw LLM vs. Frozen NLI vs. Brier Calibrator", fontweight="bold")
+    ax.set_xlabel("Mean Predicted Support Probability")
+    ax.set_ylabel("Empirical Support Frequency")
+    ax.set_xlim(-0.02, 1.02)
+    ax.set_ylim(-0.02, 1.02)
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper left", fontsize=8.5)
+    fig.tight_layout()
+    return fig
+
+
+def run_brier_calibrator_from_human_csv(
+    bundles: list[PipelineRunBundle],
+    csv_path: Path = config.HUMAN_EVAL_CSV_PATH,
+    n_splits: int = 5,
+    l2_reg: float = 1e-2,
+) -> dict[str, Any] | None:
+    """Build (X, y_binary) from human-labeled claims in CSV and run fit_predict_brier_calibrator."""
+    from stage3_validate import extract_calibration_features
+
+    human_labels = load_human_eval_labels(csv_path)
+    if not human_labels:
+        return None
+
+    claim_lookup: dict[tuple[str, str], tuple[PipelineRunBundle, AtomicClaim]] = {}
+    chunk_lookup: dict[tuple[str, str], str] = {}
+    for bundle in bundles:
+        for ch in bundle.chunks:
+            chunk_lookup[(bundle.mode, ch.chunk_id)] = f"{ch.situating_header}\n{ch.raw_text}".strip()
+        for cl in bundle.claims:
+            claim_lookup[(bundle.mode, cl.claim_id)] = (bundle, cl)
+
+    features: list[np.ndarray] = []
+    targets: list[float] = []
+    for (mode, cid), verdict in human_labels.items():
+        if (mode, cid) not in claim_lookup:
+            continue
+        bundle, claim = claim_lookup[(mode, cid)]
+        val_map = {v.claim_id: v for v in bundle.validations}
+        raw_p = (
+            float(bundle.naive_probs.get(cid, 0.90))
+            if mode == "baseline"
+            else float(val_map[cid].calibrated_prob if cid in val_map else 0.85)
+        )
+        cited_texts = [
+            chunk_lookup[(mode, r.chunk_id)]
+            for r in claim.all_receipts()
+            if (mode, r.chunk_id) in chunk_lookup
+        ]
+        chunk_text = "\n\n".join(cited_texts) or chunk_lookup.get((mode, claim.chunk_id), "")
+        feat = extract_calibration_features(claim=claim, chunk_text=chunk_text, raw_llm_prob=raw_p)
+        features.append(feat)
+        targets.append(1.0 if verdict == "SUPPORTED" else 0.0)
+
+    if len(targets) < 4:
+        return None
+    y_arr = np.asarray(targets, dtype=float)
+    if min(int(np.sum(y_arr >= 0.5)), int(np.sum(y_arr < 0.5))) < 2:
+        return None
+    return fit_predict_brier_calibrator(np.vstack(features), y_arr, n_splits=n_splits, l2_reg=l2_reg)

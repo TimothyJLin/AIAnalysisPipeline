@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Optional
+from typing import Any, Callable, Optional
 
 import httpx
+import numpy as np
+from rapidfuzz import fuzz
 
 import config
 from llm_client import LLMBackend, ValidatorVote
@@ -331,6 +334,353 @@ class OpenWeightValidator(BaseValidator):
             deterministic_pass=det_detail.deterministic_pass,
             verdict=verdict,
             calibrated_prob=round(prob, 4),
+            rationale=rationale,
+        )
+
+    def validate_claim(
+        self,
+        chunk: ContextualChunk,
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        return self._validate_against_chunks(chunk, claim, det_detail)
+
+    def validate_consolidated_claim(
+        self,
+        chunks: list[ContextualChunk],
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        if not chunks:
+            return super().validate_consolidated_claim(chunks, claim, det_detail)
+        return self._validate_against_chunks(chunks, claim, det_detail)
+
+
+# ---------------------------------------------------------------------------
+# Frozen NLI Cross-Encoder + Calibration Feature Extractor (Zero API Keys)
+# ---------------------------------------------------------------------------
+
+NLI_CROSS_ENCODER_MODEL_ID = "cross-encoder/nli-deberta-v3-small"
+CALIBRATION_FEATURE_NAMES: tuple[str, ...] = (
+    "nli_entailment",
+    "nli_contradiction",
+    "nli_neutral",
+    "raw_llm_prob",
+    "quote_fuzzy_score",
+    "hedging_mismatch",
+)
+
+_NLI_MODEL_SINGLETON: dict[str, Any] = {}
+
+_HEDGE_CUE_RE = re.compile(
+    r"\b("
+    r"likely|probably|possibly|possible|suspected|suspect|suggest|suggests|suggested|"
+    r"may|might|could|assess|assessed|assesses|believe|believed|"
+    r"moderate confidence|low confidence|roughly even|unlikely|"
+    r"industry reporting|industry partner|private sector|unconfirmed|reportedly|"
+    r"not independently confirmed"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_UNHEDGED_CONFIRMED_RE = re.compile(
+    r"\b(confirmed|verified|definitively|certainly|routinely|always|across all|universally|undeniably|proven)\b",
+    re.IGNORECASE,
+)
+
+_HEDGING_PRIOR_PROB: dict[str, float] = {
+    "confirmed_observed": 0.92,
+    "almost_certain": 0.88,
+    "likely": 0.76,
+    "roughly_even": 0.58,
+    "unlikely": 0.30,
+    "unspecified": 0.85,
+}
+
+_TECH_ID_RE = re.compile(r"\b(?:CVE-\d{4}-\d+|T\d{4}(?:\.\d{3})?)\b", re.IGNORECASE)
+
+
+def _softmax_3way(logits: np.ndarray) -> np.ndarray:
+    """Compute numerically stable 3-way softmax probabilities."""
+    arr = np.asarray(logits, dtype=float).reshape(3)
+    shifted = arr - np.max(arr)
+    exps = np.exp(shifted)
+    denom = float(np.sum(exps))
+    if denom <= 0.0 or not np.isfinite(denom):
+        return np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], dtype=float)
+    return exps / denom
+
+
+def get_nli_cross_encoder(model_id: str = NLI_CROSS_ENCODER_MODEL_ID) -> Any | None:
+    """Lazily load and cache a frozen sentence-transformers CrossEncoder singleton."""
+    if os.getenv("CTI_OFFLINE_NLI", "0") == "1":
+        return None
+    if model_id in _NLI_MODEL_SINGLETON:
+        return _NLI_MODEL_SINGLETON[model_id]
+
+    try:
+        from sentence_transformers import CrossEncoder
+    except Exception:
+        _NLI_MODEL_SINGLETON[model_id] = None
+        return None
+
+    try:
+        encoder = CrossEncoder(model_id)
+    except Exception:
+        _NLI_MODEL_SINGLETON[model_id] = None
+        return None
+
+    _NLI_MODEL_SINGLETON[model_id] = encoder
+    return encoder
+
+
+def _offline_nli_probs(premise: str, hypothesis: str) -> tuple[float, float, float]:
+    """Deterministic local NLI fallback when sentence-transformers/HF weights are offline."""
+    prem_low = re.sub(r"\s+", " ", (premise or "").strip()).lower()
+    hyp_low = re.sub(r"\s+", " ", (hypothesis or "").strip()).lower()
+    if not prem_low or not hyp_low:
+        return 0.15, 0.25, 0.60
+
+    tok_set = float(fuzz.token_set_ratio(hyp_low, prem_low)) / 100.0
+    partial = float(fuzz.partial_ratio(hyp_low, prem_low)) / 100.0
+    overlap = 0.6 * tok_set + 0.4 * partial
+
+    # Penalize contradictions from swapped IDs, hedging distortion, or negation polarity mismatch
+    contra_boost = 0.0
+    hyp_ids = {m.upper() for m in _TECH_ID_RE.findall(hyp_low)}
+    prem_ids = {m.upper() for m in _TECH_ID_RE.findall(prem_low)}
+    if hyp_ids and not hyp_ids.issubset(prem_ids):
+        contra_boost += 2.2
+
+    prem_neg = "not observed" in prem_low or "not been observed" in prem_low or "no evidence" in prem_low
+    hyp_neg = "not observed" in hyp_low or "not been observed" in hyp_low or "no evidence" in hyp_low
+    if prem_neg != hyp_neg:
+        contra_boost += 2.0
+
+    if detect_hedging_mismatch(prem_low, hyp_low) >= 0.5 and _UNHEDGED_CONFIRMED_RE.search(hyp_low):
+        contra_boost += 1.4
+
+    logit_entail = 3.2 * overlap - 1.2 - 0.8 * contra_boost
+    logit_contra = 2.4 * (1.0 - overlap) - 1.1 + contra_boost
+    logit_neutral = 1.4 - 2.0 * abs(overlap - 0.5) - 0.5 * contra_boost
+
+    probs = _softmax_3way(np.array([logit_contra, logit_entail, logit_neutral], dtype=float))
+    return float(probs[1]), float(probs[0]), float(probs[2])
+
+
+def score_nli_cross_encoder(
+    premise: str,
+    hypothesis: str,
+    model_id: str = NLI_CROSS_ENCODER_MODEL_ID,
+    nli_scorer: Callable[[str, str], tuple[float, float, float]] | None = None,
+) -> tuple[float, float, float]:
+    """Return (nli_entailment, nli_contradiction, nli_neutral) summing to 1.0."""
+    if nli_scorer is not None:
+        ent, con, neu = nli_scorer(premise, hypothesis)
+        vec = np.clip(np.array([ent, con, neu], dtype=float), 0.0, None)
+        total = float(np.sum(vec))
+        if total > 0.0 and abs(total - 1.0) > 1e-3:
+            vec = vec / total
+        elif total == 0.0:
+            vec = np.array([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], dtype=float)
+        return float(vec[0]), float(vec[1]), float(vec[2])
+
+    encoder = get_nli_cross_encoder(model_id)
+    if encoder is None:
+        return _offline_nli_probs(premise, hypothesis)
+
+    used_apply_softmax = True
+    try:
+        preds = encoder.predict([(premise, hypothesis)], apply_softmax=False)
+    except TypeError:
+        used_apply_softmax = False
+        preds = encoder.predict([(premise, hypothesis)])
+
+    raw = np.asarray(preds, dtype=float)
+    if raw.ndim == 2:
+        raw = raw[0]
+    raw = raw.reshape(3)
+
+    if used_apply_softmax or not (
+        np.all(raw >= 0.0) and np.all(raw <= 1.0) and abs(float(np.sum(raw)) - 1.0) < 1e-2
+    ):
+        probs = _softmax_3way(raw)
+    else:
+        probs = raw / float(np.sum(raw))
+
+    # Canonical cross-encoder/nli-deberta-v3-small id2label: {0: contradiction, 1: entailment, 2: neutral}
+    idx_contra, idx_entail, idx_neutral = 0, 1, 2
+    config_obj = getattr(getattr(encoder, "model", None), "config", None)
+    id2label = getattr(config_obj, "id2label", None)
+    if isinstance(id2label, dict):
+        for k, v in id2label.items():
+            lbl = str(v).lower()
+            idx_k = int(k)
+            if "contrad" in lbl:
+                idx_contra = idx_k
+            elif "entail" in lbl:
+                idx_entail = idx_k
+            elif "neut" in lbl:
+                idx_neutral = idx_k
+
+    return float(probs[idx_entail]), float(probs[idx_contra]), float(probs[idx_neutral])
+
+
+def detect_hedging_mismatch(chunk_text: str, claim_text: str) -> float:
+    """Return 1.0 when chunk_text carries epistemic hedges dropped into unhedged claim_text."""
+    if not chunk_text or not claim_text:
+        return 0.0
+    chunk_has_hedge = bool(_HEDGE_CUE_RE.search(chunk_text))
+    if not chunk_has_hedge:
+        return 0.0
+    claim_has_hedge = bool(_HEDGE_CUE_RE.search(claim_text))
+    if not claim_has_hedge:
+        return 1.0
+    if _UNHEDGED_CONFIRMED_RE.search(claim_text) and not _UNHEDGED_CONFIRMED_RE.search(chunk_text):
+        return 1.0
+    return 0.0
+
+
+def _coerce_chunk_text(chunk_text: str | ContextualChunk | list[ContextualChunk]) -> str:
+    if isinstance(chunk_text, str):
+        return chunk_text
+    if isinstance(chunk_text, ContextualChunk):
+        return f"{chunk_text.situating_header}\n{chunk_text.raw_text}".strip()
+    return "\n\n".join(
+        f"{ch.situating_header}\n{ch.raw_text}".strip() for ch in chunk_text
+    )
+
+
+def extract_calibration_features(
+    claim: AtomicClaim | dict[str, Any] | str,
+    chunk_text: str | ContextualChunk | list[ContextualChunk],
+    raw_llm_prob: float | None = None,
+    nli_scorer: Callable[[str, str], tuple[float, float, float]] | None = None,
+) -> np.ndarray:
+    """Extract 6 offline calibration features without calling any external LLM API."""
+    chunk_str = _coerce_chunk_text(chunk_text)
+    chunk_norm = re.sub(r"\s+", " ", chunk_str).strip()
+
+    if isinstance(claim, AtomicClaim):
+        claim_text = claim.claim_text
+        quote = claim.primary_quote or claim.claim_text
+        hedging = claim.source_hedging
+        default_prob = _HEDGING_PRIOR_PROB.get(hedging, 0.85)
+    elif isinstance(claim, dict):
+        claim_text = str(claim.get("claim_text", ""))
+        quote = str(claim.get("verbatim_quote") or claim_text)
+        hedging = str(claim.get("source_hedging", "unspecified"))
+        candidate_raw = claim.get("raw_llm_prob", claim.get("predicted_prob"))
+        default_prob = (
+            float(candidate_raw)
+            if candidate_raw not in (None, "")
+            else _HEDGING_PRIOR_PROB.get(hedging, 0.85)
+        )
+    else:
+        claim_text = str(claim)
+        quote = claim_text
+        default_prob = 0.85
+
+    resolved_raw_prob = float(np.clip(default_prob if raw_llm_prob is None else raw_llm_prob, 0.0, 1.0))
+
+    nli_entailment, nli_contradiction, nli_neutral = score_nli_cross_encoder(
+        premise=chunk_norm,
+        hypothesis=re.sub(r"\s+", " ", claim_text).strip(),
+        nli_scorer=nli_scorer,
+    )
+
+    quote_norm = re.sub(r"\s+", " ", quote).strip()
+    if chunk_norm and quote_norm:
+        quote_fuzzy_score = float(fuzz.partial_ratio(quote_norm.lower(), chunk_norm.lower())) / 100.0
+    else:
+        quote_fuzzy_score = 0.0
+
+    hedging_mismatch = detect_hedging_mismatch(chunk_str, claim_text)
+
+    return np.array(
+        [
+            float(np.clip(nli_entailment, 0.0, 1.0)),
+            float(np.clip(nli_contradiction, 0.0, 1.0)),
+            float(np.clip(nli_neutral, 0.0, 1.0)),
+            resolved_raw_prob,
+            float(np.clip(quote_fuzzy_score, 0.0, 1.0)),
+            float(hedging_mismatch),
+        ],
+        dtype=float,
+    )
+
+
+def score_zero_shot_nli_and_deterministic(
+    features: np.ndarray,
+    det_detail: DeterministicCheckDetail | None = None,
+) -> tuple[VerdictLiteral, float, str]:
+    """Sensible zero-shot default score combining NLI entailment and deterministic checks."""
+    feat = np.asarray(features, dtype=float).reshape(6)
+    entail, contra, _neutral, _raw_p, fuzzy_q, hedge_mis = feat
+
+    if det_detail is not None and not det_detail.deterministic_pass:
+        capped = round(min(0.04, 0.1 * entail), 4)
+        return "UNSUPPORTED", capped, f"Deterministic verification failed ({det_detail.notes})."
+
+    combined = float(np.clip(0.75 * entail + 0.25 * fuzzy_q - 0.35 * contra - 0.35 * hedge_mis, 0.01, 0.99))
+
+    if hedge_mis >= 0.5:
+        score = round(min(combined, 0.35), 4)
+        return (
+            "DISTORTED",
+            score,
+            f"Epistemic hedging mismatch detected (NLI entailment={entail:.2f}, fuzzy quote={fuzzy_q:.2f}).",
+        )
+
+    if combined < 0.50:
+        verdict: VerdictLiteral = "DISTORTED" if contra > entail else "UNSUPPORTED"
+        return (
+            verdict,
+            round(combined, 4),
+            f"Insufficient zero-shot NLI/deterministic support (entail={entail:.2f}, contra={contra:.2f}, fuzzy={fuzzy_q:.2f}).",
+        )
+
+    return (
+        "SUPPORTED",
+        round(combined, 4),
+        f"Zero-shot NLI entailment ({entail:.2f}) and deterministic quote score ({fuzzy_q:.2f}) support the claim.",
+    )
+
+
+class FrozenNLICrossEncoderValidator(BaseValidator):
+    """Offline Stage 3 validator using frozen NLI Cross-Encoder + deterministic features."""
+
+    def __init__(
+        self,
+        model_id: str = NLI_CROSS_ENCODER_MODEL_ID,
+        nli_scorer: Callable[[str, str], tuple[float, float, float]] | None = None,
+    ) -> None:
+        self.model_id = model_id
+        self.nli_scorer = nli_scorer
+
+    def _validate_against_chunks(
+        self,
+        chunks: ContextualChunk | list[ContextualChunk],
+        claim: AtomicClaim,
+        det_detail: DeterministicCheckDetail,
+    ) -> ValidationResult:
+        scorer = self.nli_scorer
+        if scorer is None:
+            scorer = lambda p, h: score_nli_cross_encoder(p, h, model_id=self.model_id)
+        feats = extract_calibration_features(
+            claim=claim,
+            chunk_text=chunks,
+            nli_scorer=scorer,
+        )
+        verdict, prob, rationale = score_zero_shot_nli_and_deterministic(
+            features=feats,
+            det_detail=det_detail,
+        )
+        return ValidationResult(
+            claim_id=claim.claim_id,
+            deterministic_pass=det_detail.deterministic_pass,
+            verdict=verdict,
+            calibrated_prob=prob,
             rationale=rationale,
         )
 
