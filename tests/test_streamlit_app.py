@@ -53,6 +53,8 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Post-Hoc Out-of-Fold Brier Calibration" in source
     assert "run_brier_calibrator_from_human_csv" in source
     assert "_render_pipeline_section_header" in source
+    assert "_render_macro_banner" in source
+    assert "_render_stage_section_card" in source
     assert "Relevance Classifier & Claim Extractor" in source
     assert "Entailment Classifier & Confidence Calibrator" in source
 

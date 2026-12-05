@@ -65,7 +65,7 @@ st.set_page_config(
 st.markdown(
     "<style>"
     ".block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1320px; }"
-    "[data-testid='stVerticalBlockBorderWrapper'] { border-radius: 10px; padding: 0.25rem 0.4rem; }"
+    "[data-testid='stVerticalBlockBorderWrapper'] { border-radius: 12px; padding: 0.85rem 1.1rem; }"
     "[data-testid='stMetricValue'] { font-size: 1.65rem; }"
     "#MainMenu { visibility: hidden; }"
     "footer { visibility: hidden; }"
@@ -173,34 +173,103 @@ def prepare_blind_order(rows: list[dict[str, Any]], seed: int = 42) -> list[int]
 
 
 def _render_flow_arrow(label: str = "") -> None:
-    """Render a zero-indent single-line centered down-arrow between flowchart boxes."""
-    label_span = (
-        f" <span style='font-size:0.80rem; color:#475569; font-weight:500;'>({html.escape(label)})</span>"
+    """Render a spacious, zero-indent transition arrow and pill between stage cards."""
+    label_pill = (
+        f"<span style='display:inline-block; background:#f1f5f9; border:1px solid #cbd5e1; "
+        f"color:#1e293b; padding:4px 14px; border-radius:999px; font-size:0.90rem; font-weight:600; "
+        f"margin-left:10px; vertical-align:middle;'>{html.escape(label)}</span>"
         if label
         else ""
     )
     st.markdown(
-        f"<div style='text-align:center; padding:2px 0; color:#0f4c81; font-size:1.2rem; font-weight:700;'>"
-        f"&darr;{label_span}</div>",
+        f"<div style='text-align:center; padding:14px 0; margin:4px 0;'>"
+        f"<span style='color:#0f4c81; font-size:1.65rem; font-weight:800; vertical-align:middle;'>&darr;</span>"
+        f"{label_pill}</div>",
         unsafe_allow_html=True,
     )
 
 
-def _render_pipeline_section_header(badge: str, title: str, description: str) -> None:
-    """Render a zero-indent stage title banner with smaller muted description text."""
+def _render_pipeline_section_header(
+    badge: str,
+    title: str,
+    description: str,
+    bg: str = "#f8fafc",
+    border: str = "#94a3b8",
+    accent: str = "#0f4c81",
+) -> None:
+    """Render a bold, zero-indent stage header card with muted subtitle text."""
     st.markdown(
-        "<div style='border-left:4px solid #0f4c81; padding-left:10px; margin-top:1.15rem; margin-bottom:0.4rem;'>"
-        "<div style='display:flex; align-items:center; gap:8px; flex-wrap:wrap;'>"
-        f"<span style='background:#e0f2fe; color:#0f4c81; border:1px solid #bae6fd; border-radius:999px; "
-        f"padding:1px 9px; font-size:0.72rem; font-weight:700; letter-spacing:0.04em; text-transform:uppercase;'>"
+        f"<div style='background:{bg}; border:1px solid {border}; border-left:6px solid {accent}; "
+        f"border-radius:12px; padding:14px 18px; margin-top:1.1rem; margin-bottom:0.65rem;'>"
+        "<div style='display:flex; align-items:center; gap:10px; flex-wrap:wrap;'>"
+        f"<span style='background:#ffffff; color:{accent}; border:1.5px solid {border}; border-radius:999px; "
+        f"padding:3px 11px; font-size:0.82rem; font-weight:800; letter-spacing:0.04em; text-transform:uppercase;'>"
         f"{html.escape(badge)}</span>"
-        f"<span style='font-size:1.12rem; font-weight:700; color:#0f172a;'>{html.escape(title)}</span>"
+        f"<span style='font-size:1.32rem; font-weight:800; color:#0f172a; line-height:1.25;'>{html.escape(title)}</span>"
         "</div>"
-        f"<div style='font-size:0.86rem; color:#475569; line-height:1.45; margin-top:3px;'>"
+        f"<div style='font-size:0.96rem; color:#334155; line-height:1.5; margin-top:5px;'>"
         f"{html.escape(description)}</div>"
         "</div>",
         unsafe_allow_html=True,
     )
+
+
+def _render_macro_banner(
+    part_badge: str,
+    title: str,
+    subtitle: str,
+    top_margin: str = "2.2rem",
+) -> None:
+    """Render a high-contrast dark navy macro banner separating major Tab 1 sections."""
+    st.markdown(
+        f"<div style='background:linear-gradient(90deg, #0f172a 0%, #1e3a5f 100%); color:#ffffff; "
+        f"padding:18px 24px; border-radius:12px; margin-top:{top_margin}; margin-bottom:1.0rem; "
+        f"box-shadow:0 4px 12px rgba(15,23,42,0.08);'>"
+        "<div style='display:flex; align-items:center; gap:12px; flex-wrap:wrap;'>"
+        f"<span style='background:#0284c7; color:#ffffff; border-radius:999px; padding:4px 12px; "
+        f"font-size:0.80rem; font-weight:800; letter-spacing:0.05em; text-transform:uppercase;'>"
+        f"{html.escape(part_badge)}</span>"
+        f"<span style='font-size:1.55rem; font-weight:800; color:#ffffff; line-height:1.25;'>"
+        f"{html.escape(title)}</span>"
+        "</div>"
+        f"<div style='font-size:0.98rem; color:#e2e8f0; line-height:1.5; margin-top:6px;'>"
+        f"{html.escape(subtitle)}</div>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_stage_section_card(
+    badge: str,
+    title: str,
+    description: str,
+    body_html: str,
+    bg: str,
+    header_bg: str,
+    border: str,
+    accent: str,
+) -> None:
+    """Render a spacious, color-tinted Stage Card with tinted header band and clean inner HTML."""
+    safe_body = re.sub(r"\n{2,}", "\n", body_html.replace("\r\n", "\n")).strip()
+    card_html = (
+        f"<div style='background:{bg}; border:2px solid {border}; border-radius:14px; "
+        f"margin:6px 0; overflow:hidden; box-shadow:0 4px 14px rgba(15,23,42,0.06);'>"
+        f"<div style='background:{header_bg}; border-bottom:1px solid {border}; padding:16px 24px;'>"
+        "<div style='display:flex; align-items:center; gap:12px; flex-wrap:wrap;'>"
+        f"<span style='background:#ffffff; color:{accent}; border:1.5px solid {border}; "
+        f"padding:4px 12px; border-radius:999px; font-size:0.84rem; font-weight:800; "
+        f"text-transform:uppercase; letter-spacing:0.04em;'>{html.escape(badge)}</span>"
+        f"<span style='font-size:1.38rem; font-weight:800; color:#0f172a; line-height:1.25;'>"
+        f"{html.escape(title)}</span>"
+        "</div>"
+        f"<div style='font-size:0.98rem; color:#334155; margin-top:6px; line-height:1.5;'>"
+        f"{html.escape(description)}</div>"
+        "</div>"
+        f"<div style='padding:20px 24px; font-size:1.04rem; line-height:1.62; color:#0f172a;'>"
+        f"{safe_body}</div>"
+        "</div>"
+    )
+    st.markdown(card_html, unsafe_allow_html=True)
 
 
 def _format_all_receipts_cell(claim: AtomicClaim) -> str:
@@ -523,10 +592,11 @@ tab_walkthrough, tab_inspector, tab_blind, tab_metrics = st.tabs(
 # ===========================================================================
 
 with tab_walkthrough:
-    _render_pipeline_section_header(
-        "Input",
+    _render_macro_banner(
+        "Part 1 · Input",
         "1. Threat Advisory Corpus & Assessment Prompt",
         "Loads raw public threat advisories (stripping HTML/PDF boilerplate to plain text) and defines the intelligence question for the target actor.",
+        top_margin="0.4rem",
     )
     walk_mode = st.radio(
         "Walkthrough Source",
@@ -591,10 +661,10 @@ with tab_walkthrough:
         b_val_map = {v.claim_id: v for v in walk_baseline.validations}
         g_det_map = walk_grounded.deterministic_details
 
-        st.subheader("2. Step-by-Step Pipeline Flowchart")
-        st.caption(
-            "Tracks how source paragraphs move through relevance filtering, verbatim claim extraction, "
-            "deterministic fact-checking, cross-chunk consolidation, entailment calibration, and final synthesis."
+        _render_macro_banner(
+            "Part 2 · Pipeline",
+            "2. Step-by-Step Pipeline Flowchart",
+            "Tracks how source paragraphs move through relevance classification, verbatim claim extraction, deterministic fact-checking, consolidation, entailment calibration, and synthesis.",
         )
 
         # 5-step Funnel Metrics
@@ -709,162 +779,262 @@ with tab_walkthrough:
         )
 
         if stage_layout_mode == "All Stages Separated (Recommended)":
-            # STAGE 0
-            _render_pipeline_section_header(
-                "Stage 0",
-                "Document Parser & Context Situator — Split Reports (Stage 0)",
-                "Breaks advisories into section-aware plain-text paragraphs and attaches a 2-sentence context note so pronouns and confidence caveats stay intact.",
+            def _clean_text(text: str) -> str:
+                return re.sub(r"\s+", " ", (text or "")).strip()
+
+            inner_card_style = (
+                "background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; "
+                "padding:14px 18px; margin-top:10px; font-size:1.04rem; line-height:1.58; color:#0f172a;"
             )
-            with st.container(border=True):
-                st.caption(
-                    f"`{traced_chunk.doc_id}` &bull; Section: **{traced_chunk.section_title}** "
-                    f"&bull; `{traced_chunk.chunk_id}` &bull; `{len(traced_chunk.raw_text)}` chars"
+            pill_style = (
+                "display:inline-block; background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; "
+                "border-radius:999px; padding:2px 10px; font-size:0.84rem; font-weight:600; margin-right:6px;"
+            )
+
+            # STAGE 0: Sky palette
+            raw_disp = html.escape(traced_chunk.raw_text)
+            if direct_claims:
+                highlighted, q_found = highlight_quote_in_raw_text(
+                    traced_chunk.raw_text, direct_claims[0].primary_quote
                 )
-                st.info(f"**2-Sentence Context Note:** {traced_chunk.situating_header}")
-                raw_disp = html.escape(traced_chunk.raw_text)
-                if direct_claims:
-                    highlighted, q_found = highlight_quote_in_raw_text(
-                        traced_chunk.raw_text, direct_claims[0].primary_quote
-                    )
-                    if q_found:
-                        raw_disp = highlighted
-                st.markdown(
-                    f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
-                    f"padding:10px 12px; font-size:0.91rem; line-height:1.55; max-height:190px; overflow-y:auto;'>"
-                    f"{raw_disp}</div>",
-                    unsafe_allow_html=True,
-                )
+                if q_found:
+                    raw_disp = highlighted
+            raw_disp_safe = raw_disp.replace("\r\n", "\n").replace("\n", "<br/>")
+            stage0_body = (
+                f"<div style='font-size:0.92rem; color:#334155; margin-bottom:10px;'>"
+                f"<strong>Document:</strong> <code>{html.escape(traced_chunk.doc_id)}</code> &bull; "
+                f"<strong>Section:</strong> {html.escape(traced_chunk.section_title)} &bull; "
+                f"<strong>Chunk:</strong> <code>{html.escape(traced_chunk.chunk_id)}</code> &bull; "
+                f"{len(traced_chunk.raw_text)} chars</div>"
+                f"<div style='background:#ffffff; border-left:4px solid #0369a1; border-radius:8px; "
+                f"padding:12px 16px; margin-bottom:12px; font-size:1.02rem; color:#0f172a;'>"
+                f"<strong>2-Sentence Context Note:</strong> {html.escape(_clean_text(traced_chunk.situating_header))}</div>"
+                f"<div style='{inner_card_style} max-height:220px; overflow-y:auto;'>{raw_disp_safe}</div>"
+            )
+            _render_stage_section_card(
+                badge="Stage 0",
+                title="Document Parser & Context Situator — Split Reports (Stage 0)",
+                description="Breaks advisories into section-aware plain-text paragraphs and attaches a 2-sentence context note so pronouns and confidence caveats stay intact.",
+                body_html=stage0_body,
+                bg="#f0f9ff",
+                header_bg="#e0f2fe",
+                border="#7dd3fc",
+                accent="#0369a1",
+            )
 
             _render_flow_arrow("filter non-capability chunks & extract 0-3 claims with receipts")
 
-            # STAGE 1
-            _render_pipeline_section_header(
-                "Stage 1",
-                "Relevance Classifier & Claim Extractor — Pull Claims + Receipts (Stage 1)",
-                "Classifies whether a paragraph contains actor capabilities (filtering out boilerplate, defensive mitigations, and IoC tables) and extracts 0–3 claims with verbatim quotes.",
-            )
-            with st.container(border=True):
-                st.caption(
-                    f"Corpus totals: `{skipped_chunks}/{total_chunks}` non-capability chunks skipped; "
-                    f"`{raw_claims_n}` raw claims extracted."
+            # STAGE 1: Indigo palette
+            stage1_parts = [
+                f"<div style='font-size:0.94rem; color:#334155; margin-bottom:6px;'>"
+                f"Corpus totals: <strong>{skipped_chunks}/{total_chunks}</strong> non-capability chunks skipped &bull; "
+                f"<strong>{raw_claims_n}</strong> raw claims extracted.</div>"
+            ]
+            if not direct_claims:
+                reason_txt = skip_reason or "no_capability_claims_or_pruned"
+                stage1_parts.append(
+                    f"<div style='background:#fef3c7; border:1px solid #fcd34d; border-left:5px solid #d97706; "
+                    f"border-radius:10px; padding:14px 18px; margin-top:8px; color:#78350f; font-size:1.02rem;'>"
+                    f"<strong>Classifier Decision: SKIPPED (<code>{html.escape(reason_txt)}</code>)</strong> — Returned <code>claims: []</code>. "
+                    f"Downstream stages below illustrate the top corroborated claim across the corpus.</div>"
                 )
-                if not direct_claims:
-                    reason_txt = skip_reason or "no_capability_claims_or_pruned"
-                    st.warning(
-                        f"**Classifier Decision: SKIPPED (`{reason_txt}`)** — Returned `claims: []`. "
-                        "Downstream stages below illustrate the top corroborated claim across the corpus."
+            else:
+                for claim in traced_claims[:3]:
+                    mitre_str = claim.mitre_id or "None"
+                    stage1_parts.append(
+                        f"<div style='{inner_card_style}'>"
+                        f"<div style='font-size:1.05rem; font-weight:700; color:#0f172a; margin-bottom:8px;'>"
+                        f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                        f"<div style='margin-bottom:8px;'>"
+                        f"<span style='{pill_style}'>Category: {html.escape(claim.category)}</span>"
+                        f"<span style='{pill_style}'>Hedging: {html.escape(claim.source_hedging)}</span>"
+                        f"<span style='{pill_style}'>MITRE: {html.escape(mitre_str)}</span>"
+                        f"</div>"
+                        f"<div style='color:#334155; font-size:0.96rem;'>"
+                        f"<em>Verbatim Receipt:</em> &ldquo;{html.escape(_clean_text(claim.primary_quote))}&rdquo;</div>"
+                        f"</div>"
                     )
-                else:
-                    for claim in traced_claims[:3]:
-                        mitre_str = f"`{claim.mitre_id}`" if claim.mitre_id else "`None`"
-                        with st.container(border=True):
-                            st.markdown(f"**Capability Claim (`{claim.category}`):** {claim.claim_text}")
-                            st.caption(f"Hedging: `{claim.source_hedging}` | MITRE: {mitre_str}")
-                            st.markdown(f"*Verbatim Receipt:* \"{claim.primary_quote}\"")
+            _render_stage_section_card(
+                badge="Stage 1",
+                title="Relevance Classifier & Claim Extractor — Pull Claims + Receipts (Stage 1)",
+                description="Classifies whether a paragraph contains actor capabilities (filtering out boilerplate, defensive mitigations, and IoC tables) and extracts 0–3 claims with verbatim quotes.",
+                body_html="".join(stage1_parts),
+                bg="#f5f3ff",
+                header_bg="#ede9fe",
+                border="#c4b5fd",
+                accent="#5b21b6",
+            )
 
             _render_flow_arrow("fact-check quotes (>=92%) & MITRE STIX IDs")
 
-            # STAGE 2
-            _render_pipeline_section_header(
-                "Stage 2",
-                "Deterministic Quote & MITRE Verifier — Fact-Check Quotes & IDs (Stage 2)",
-                "Runs deterministic Python checks—fuzzy substring match (RapidFuzz >= 92%), MITRE ATT&CK STIX lookup, and actor-alias check—to drop fabricated receipts.",
-            )
-            with st.container(border=True):
-                st.caption(
-                    f"`{walk_grounded.post_stage2_claims_count or g_surv['deterministic_pass_count']}` "
-                    f"of `{raw_claims_n}` raw claims survived deterministic verification."
+            # STAGE 2: Amber palette
+            stage2_passed = walk_grounded.post_stage2_claims_count or g_surv["deterministic_pass_count"]
+            stage2_parts = [
+                f"<div style='font-size:0.94rem; color:#334155; margin-bottom:6px;'>"
+                f"<strong>{stage2_passed}</strong> of <strong>{raw_claims_n}</strong> raw claims survived deterministic verification.</div>"
+            ]
+            for claim in traced_claims[:3]:
+                det = g_det_map[claim.claim_id]
+                gate_bg, gate_fg, gate_border = (
+                    ("#dcfce7", "#166534", "#86efac")
+                    if det.deterministic_pass
+                    else ("#fee2e2", "#991b1b", "#fca5a5")
                 )
-                for claim in traced_claims[:3]:
-                    det = g_det_map[claim.claim_id]
-                    gate_icon = "✅ PASS" if det.deterministic_pass else "❌ BLOCKED"
-                    st.markdown(
-                        f"- **{gate_icon}** — {claim.claim_text[:115]}  \n"
-                        f"  Valid receipts: `{det.valid_receipt_count or 1}/{det.total_receipt_count or 1}` &nbsp;|&nbsp; "
-                        f"Quote match: `{det.quote_partial_ratio:.0f}%` &nbsp;|&nbsp; "
-                        f"MITRE valid: `{det.mitre_valid}`"
-                    )
+                gate_txt = "✅ PASS" if det.deterministic_pass else "❌ BLOCKED"
+                valid_cnt = det.valid_receipt_count or 1
+                total_cnt = det.total_receipt_count or 1
+                stage2_parts.append(
+                    f"<div style='{inner_card_style}'>"
+                    f"<div style='font-size:1.05rem; font-weight:700; color:#0f172a; margin-bottom:8px;'>"
+                    f"<span style='display:inline-block; background:{gate_bg}; color:{gate_fg}; border:1px solid {gate_border}; "
+                    f"padding:2px 10px; border-radius:999px; font-size:0.86rem; font-weight:800; margin-right:8px;'>{gate_txt}</span>"
+                    f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                    f"<div>"
+                    f"<span style='{pill_style}'>Valid Receipts: {valid_cnt}/{total_cnt}</span>"
+                    f"<span style='{pill_style}'>Quote Match: {det.quote_partial_ratio:.0f}%</span>"
+                    f"<span style='{pill_style}'>MITRE Valid: {det.mitre_valid}</span>"
+                    f"</div></div>"
+                )
+            _render_stage_section_card(
+                badge="Stage 2",
+                title="Deterministic Quote & MITRE Verifier — Fact-Check Quotes & IDs (Stage 2)",
+                description="Runs deterministic Python checks—fuzzy substring match (RapidFuzz >= 92%), MITRE ATT&CK STIX lookup, and actor-alias check—to drop fabricated receipts.",
+                body_html="".join(stage2_parts),
+                bg="#fffbeb",
+                header_bg="#fef3c7",
+                border="#fcd34d",
+                accent="#b45309",
+            )
 
             _render_flow_arrow("cluster overlapping claims & merge top source receipts")
 
-            # STAGE 2.5
-            _render_pipeline_section_header(
-                "Stage 2.5",
-                "Cross-Chunk Claim Consolidator — Consolidate Across Chunks (Stage 2.5)",
-                "Clusters overlapping claims across paragraphs and merges duplicates into 25–40 dossier-grade capabilities backed by up to 3 corroborating source receipts.",
-            )
-            with st.container(border=True):
-                st.caption(
-                    f"Consolidated across chunks into `{consolidated_n}` distinct multi-receipt capability claims."
+            # STAGE 2.5: Teal palette
+            stage25_parts = [
+                f"<div style='font-size:0.94rem; color:#334155; margin-bottom:6px;'>"
+                f"Merged across chunks into <strong>{consolidated_n}</strong> distinct multi-receipt capability claims.</div>"
+            ]
+            for claim in traced_claims[:3]:
+                receipts = claim.all_receipts()
+                rec_items = "".join(
+                    f"<li style='margin-top:6px; color:#334155; font-size:0.95rem;'>"
+                    f"<strong>[{html.escape(r.doc_id)}, {html.escape(r.chunk_id)} | {html.escape(r.source_attribution)}]</strong> "
+                    f"&ldquo;{html.escape(_clean_text(r.verbatim_quote))}&rdquo;</li>"
+                    for r in receipts
                 )
-                for claim in traced_claims[:3]:
-                    receipts = claim.all_receipts()
-                    with st.container(border=True):
-                        st.markdown(f"**Consolidated ({len(receipts)} receipt(s)):** {claim.claim_text}")
-                        for r in receipts:
-                            st.caption(f"• [{r.doc_id}, {r.chunk_id} | {r.source_attribution}] \"{r.verbatim_quote}\"")
+                stage25_parts.append(
+                    f"<div style='{inner_card_style}'>"
+                    f"<div style='font-size:1.05rem; font-weight:700; color:#0f172a;'>"
+                    f"<span style='{pill_style}'>{len(receipts)} Receipt(s)</span>"
+                    f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                    f"<ul style='margin:6px 0 0 18px; padding:0;'>{rec_items}</ul>"
+                    f"</div>"
+                )
+            _render_stage_section_card(
+                badge="Stage 2.5",
+                title="Cross-Chunk Claim Consolidator — Consolidate Across Chunks (Stage 2.5)",
+                description="Clusters overlapping claims across paragraphs and merges duplicates into 25–40 dossier-grade capabilities backed by up to 3 corroborating source receipts.",
+                body_html="".join(stage25_parts),
+                bg="#f0fdfa",
+                header_bg="#ccfbf1",
+                border="#5eead4",
+                accent="#0f766e",
+            )
 
             _render_flow_arrow("classify entailment & calibrate support probability")
 
-            # STAGE 3
-            _render_pipeline_section_header(
-                "Stage 3",
-                "Entailment Classifier & Confidence Calibrator — Score Confidence (Stage 3)",
-                "Classifies each consolidated claim as SUPPORTED, DISTORTED, or UNSUPPORTED against its cited paragraphs (catching hedging upgrades and scope inflation) and assigns a calibrated probability.",
+            # STAGE 3: Emerald/Mint palette
+            stage3_parts = []
+            for claim in traced_claims[:3]:
+                val = g_val_map[claim.claim_id]
+                det = g_det_map[claim.claim_id]
+                badge = prob_badge_html(val.verdict, val.calibrated_prob, det.deterministic_pass)
+                stage3_parts.append(
+                    f"<div style='{inner_card_style}'>"
+                    f"<div style='margin-bottom:8px;'>{badge}</div>"
+                    f"<div style='font-size:1.05rem; font-weight:700; color:#0f172a; margin-bottom:6px;'>"
+                    f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                    f"<div style='font-size:0.94rem; color:#475569;'>"
+                    f"<strong>Validator Note:</strong> {html.escape(_clean_text(val.rationale))}</div>"
+                    f"</div>"
+                )
+            if not stage3_parts:
+                stage3_parts.append(f"<div style='{inner_card_style}'>No claims available to score.</div>")
+            _render_stage_section_card(
+                badge="Stage 3",
+                title="Entailment Classifier & Confidence Calibrator — Score Confidence (Stage 3)",
+                description="Classifies each consolidated claim as SUPPORTED, DISTORTED, or UNSUPPORTED against its cited paragraphs (catching hedging upgrades and scope inflation) and assigns a calibrated probability.",
+                body_html="".join(stage3_parts),
+                bg="#f0fdf4",
+                header_bg="#dcfce7",
+                border="#86efac",
+                accent="#15803d",
             )
-            with st.container(border=True):
-                for claim in traced_claims[:3]:
-                    val = g_val_map[claim.claim_id]
-                    det = g_det_map[claim.claim_id]
-                    badge = prob_badge_html(val.verdict, val.calibrated_prob, det.deterministic_pass)
-                    with st.container(border=True):
-                        st.markdown(badge, unsafe_allow_html=True)
-                        st.markdown(claim.claim_text)
-                        st.caption(f"Validator note: {val.rationale}")
 
             _render_flow_arrow("filter to surviving claims & write cited capability assessment")
 
-            # STAGE 4
-            _render_pipeline_section_header(
-                "Stage 4",
-                "Grounded Dossier Synthesizer — Write the Profile (Stage 4)",
-                "Synthesizes the 5-section executive capability assessment using ONLY verified claims that pass the confidence gate, preserving explicit hedging.",
-            )
-            with st.container(border=True):
-                st.caption(
-                    f"Surviving claims kept: `{g_surv['surviving_count']}/{g_surv['total_claims']}` "
-                    f"(`{g_surv['verdict_counts'].get('DISTORTED', 0)}` distorted & "
-                    f"`{g_surv['verdict_counts'].get('UNSUPPORTED', 0)}` unsupported excluded)."
+            # STAGE 4: Royal Blue palette
+            distorted_cnt = g_surv["verdict_counts"].get("DISTORTED", 0)
+            unsup_cnt = g_surv["verdict_counts"].get("UNSUPPORTED", 0)
+            stage4_parts = [
+                f"<div style='font-size:0.94rem; color:#334155; margin-bottom:6px;'>"
+                f"Surviving claims included: <strong>{g_surv['surviving_count']}/{g_surv['total_claims']}</strong> "
+                f"(<strong>{distorted_cnt}</strong> distorted &amp; <strong>{unsup_cnt}</strong> unsupported excluded).</div>"
+            ]
+            kept_here = [
+                (c, g_val_map[c.claim_id])
+                for c in traced_claims[:3]
+                if g_val_map[c.claim_id].deterministic_pass
+                and g_val_map[c.claim_id].verdict == "SUPPORTED"
+                and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
+            ]
+            if kept_here:
+                bullets = "".join(
+                    f"<li style='margin-bottom:8px;'>"
+                    f"<strong>{html.escape(_clean_text(c.claim_text))}</strong> "
+                    f"<span style='color:#1d4ed8;'>{html.escape(', '.join(f'[{r.doc_id}, {r.chunk_id}]' for r in c.all_receipts()))}</span> "
+                    f"<span style='{pill_style}'>{html.escape(c.source_hedging)} | {int(round(v.calibrated_prob * 100))}%</span></li>"
+                    for c, v in kept_here
                 )
-                kept_here = [
-                    (c, g_val_map[c.claim_id])
-                    for c in traced_claims[:3]
-                    if g_val_map[c.claim_id].deterministic_pass
-                    and g_val_map[c.claim_id].verdict == "SUPPORTED"
-                    and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
-                ]
-                if kept_here:
-                    for c, v in kept_here:
-                        pct = int(round(v.calibrated_prob * 100))
-                        refs = ", ".join(f"[{r.doc_id}, {r.chunk_id}]" for r in c.all_receipts())
-                        st.markdown(f"- {c.claim_text} {refs} `({c.source_hedging} | {pct}%)`")
-                else:
-                    st.write("No claims from this selection survived verification.")
+                stage4_parts.append(f"<div style='{inner_card_style}'><ul style='margin:0 0 0 18px; padding:0;'>{bullets}</ul></div>")
+            else:
+                stage4_parts.append(
+                    f"<div style='{inner_card_style}'>No claims from this selection survived verification (quarantined before synthesis).</div>"
+                )
+            _render_stage_section_card(
+                badge="Stage 4",
+                title="Grounded Dossier Synthesizer — Write the Profile (Stage 4)",
+                description="Synthesizes the 5-section executive capability assessment using ONLY verified claims that pass the confidence gate, preserving explicit hedging.",
+                body_html="".join(stage4_parts),
+                bg="#eff6ff",
+                header_bg="#dbeafe",
+                border="#93c5fd",
+                accent="#1d4ed8",
+            )
 
             _render_flow_arrow("benchmark survival & Brier score against one-shot baseline")
 
-            # STAGE 5
-            _render_pipeline_section_header(
-                "Stage 5",
-                "Calibration & Brier Score Evaluator — Measure Results (Stage 5)",
-                "Evaluates claim survival rate, blind human grading agreement, and Brier calibration error against a single-prompt LLM baseline.",
+            # STAGE 5: Warm Indigo/Slate palette
+            stage5_body = (
+                f"<div style='{inner_card_style}'>"
+                f"<div style='font-size:1.06rem; font-weight:700; color:#0f172a; margin-bottom:8px;'>"
+                f"Grounded Survival vs. Single-Prompt Baseline</div>"
+                f"<div>"
+                f"<span style='{pill_style}'>Grounded Verified: {g_surv['surviving_count']}/{g_surv['total_claims']} ({g_surv['survival_rate'] * 100:.1f}%)</span>"
+                f"<span style='{pill_style}'>Baseline Verified: {b_surv['surviving_count']}/{b_surv['total_claims']} ({b_surv['survival_rate'] * 100:.1f}%)</span>"
+                f"<span style='{pill_style}'>Grounded Brier: {g_brier_val:.4f}</span>"
+                f"<span style='{pill_style}'>Baseline Brier: {b_brier_val:.4f}</span>"
+                f"</div></div>"
             )
-            with st.container(border=True):
-                st.info(
-                    f"**Benchmark Result:** Grounded verified `{g_surv['surviving_count']}/{g_surv['total_claims']}` "
-                    f"(`{g_surv['survival_rate'] * 100:.1f}%`) vs. One-Shot Baseline `{b_surv['surviving_count']}/{b_surv['total_claims']}` "
-                    f"(`{b_surv['survival_rate'] * 100:.1f}%`) | Brier Score `{g_brier_val:.4f}` vs. `{b_brier_val:.4f}`."
-                )
+            _render_stage_section_card(
+                badge="Stage 5",
+                title="Calibration & Brier Score Evaluator — Measure Results (Stage 5)",
+                description="Evaluates claim survival rate, blind human grading agreement, and Brier calibration error against a single-prompt LLM baseline.",
+                body_html=stage5_body,
+                bg="#eef2ff",
+                header_bg="#e0e7ff",
+                border="#a5b4fc",
+                accent="#3730a3",
+            )
         else:
             stage_options = [
                 "Stage 0: Contextual Chunk",
@@ -1047,9 +1217,10 @@ with tab_walkthrough:
                             f"Brier `{g_brier_val:.4f}` vs. `{b_brier_val:.4f}`"
                         )
 
-        st.subheader("3. Final Output Comparisons")
-        st.caption(
-            "Compares the verified, calibrated capability profile against a single-prompt LLM baseline using full wrapped claims, bolded source paragraphs, and Brier calibration error."
+        _render_macro_banner(
+            "Part 3 · Outputs",
+            "3. Final Output Comparisons",
+            "Compares the verified, calibrated capability profile against a single-prompt LLM baseline using full wrapped claims, bolded source paragraphs, and Brier calibration error.",
         )
         c_kpi1, c_kpi2, c_kpi3, c_kpi4 = st.columns(4)
         c_kpi1.metric(
