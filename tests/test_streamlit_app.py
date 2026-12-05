@@ -26,9 +26,13 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "st.status(" in source
     assert "st.tabs(" in source
     assert "config.sync_streamlit_secrets()" in source
+    assert "Pipeline Walkthrough" in source
+    assert "1. Test Prompt" in source
+    assert "2. Step-by-Step Pipeline Diagram" in source
+    assert "3. Final Output Comparisons" in source
+    assert "build_pipeline_diagram_html" in source
     assert "Blind Human Annotation Studio" in source
     assert "Calibration & Ablation Metrics" in source
-    assert "Capability Profile & Receipt Inspector" in source
 
 
 def test_sync_streamlit_secrets_fallback() -> None:
