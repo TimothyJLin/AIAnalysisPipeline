@@ -33,6 +33,7 @@ from stage2_deterministic import (
 from stage2_5_consolidate import consolidate_claims
 from stage3_validate import OpenWeightValidator, ZeroShotAPIValidator
 from stage4_synthesize import (
+    build_comparison_table_html,
     filter_surviving_claims,
     run_naive_baseline,
     synthesize_grounded_profile,
@@ -178,36 +179,6 @@ def _format_all_receipts_cell(claim: AtomicClaim) -> str:
         for r in receipts
     ]
     return " • ".join(parts)
-
-
-def _build_comparison_table_df(
-    bundle: PipelineRunBundle,
-    only_surviving: bool,
-) -> pd.DataFrame:
-    """Build a 3-column DataFrame: Claim | Source / Quote | Probability True (%)."""
-    val_map = {v.claim_id: v for v in bundle.validations}
-    rows: list[dict[str, Any]] = []
-    for claim in bundle.claims:
-        val = val_map.get(claim.claim_id)
-        if only_surviving:
-            if (
-                val is None
-                or not val.deterministic_pass
-                or val.verdict != "SUPPORTED"
-                or val.calibrated_prob < config.SURVIVAL_PROB_THRESHOLD
-            ):
-                continue
-        prob_val = val.calibrated_prob if val is not None else 0.0
-        rows.append(
-            {
-                "Claim": claim.claim_text,
-                "Source / Quote": _format_all_receipts_cell(claim),
-                "Probability True": int(round(prob_val * 100)),
-            }
-        )
-    if not rows:
-        return pd.DataFrame(columns=["Claim", "Source / Quote", "Probability True"])
-    return pd.DataFrame(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -704,33 +675,20 @@ with tab_walkthrough:
             )
 
         st.subheader("3. Final Output Comparisons")
+        st.caption(
+            "Each row displays the full wrapped Claim, the corroborating Source / Quote paragraph "
+            "(with the exact supporting text highlighted in bold), and Probability True."
+        )
         if walk_grounded.backend != "live":
             st.caption("Previewing mock smoke-test run (configure live API keys in sidebar for live LLM results).")
 
-        table_col_cfg = {
-            "Claim": st.column_config.TextColumn("Claim", width="large"),
-            "Source / Quote": st.column_config.TextColumn("Source / Quote", width="large"),
-            "Probability True": st.column_config.ProgressColumn(
-                "Probability True",
-                min_value=0,
-                max_value=100,
-                format="%d%%",
-            ),
-        }
-
         # Box 1: Grounded Pipeline Output Table + Dropdown Profile
-        grounded_df = _build_comparison_table_df(walk_grounded, only_surviving=True)
+        grounded_html, grounded_n = build_comparison_table_html(walk_grounded, only_surviving=True)
         with st.container(border=True):
             st.markdown(
-                f"**Grounded & Calibrated Output** ({len(grounded_df)} verified claims)"
+                f"**Grounded & Calibrated Output** ({grounded_n} verified claims)"
             )
-            st.dataframe(
-                grounded_df,
-                use_container_width=True,
-                hide_index=True,
-                height=300,
-                column_config=table_col_cfg,
-            )
+            st.markdown(grounded_html, unsafe_allow_html=True)
             clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
             with st.expander("View Full Written Grounded Capability Profile", expanded=False):
                 st.markdown(clean_body)
@@ -738,20 +696,14 @@ with tab_walkthrough:
                     st.markdown(receipts_appendix)
 
         # Box 2: One-Shot Baseline Output Table + Dropdown Summary
-        baseline_df = _build_comparison_table_df(walk_baseline, only_surviving=False)
+        baseline_html, baseline_n = build_comparison_table_html(walk_baseline, only_surviving=False)
         with st.container(border=True):
             st.markdown(
-                f"**One-Shot Baseline Output** ({len(baseline_df)} claims — "
+                f"**One-Shot Baseline Output** ({baseline_n} claims — "
                 f"{b_surv['surviving_count']} verified, "
                 f"{len(walk_baseline.claims) - b_surv['surviving_count']} exaggerated or unsupported)"
             )
-            st.dataframe(
-                baseline_df,
-                use_container_width=True,
-                hide_index=True,
-                height=260,
-                column_config=table_col_cfg,
-            )
+            st.markdown(baseline_html, unsafe_allow_html=True)
             with st.expander("View Full Written One-Shot Summary", expanded=False):
                 st.markdown(walk_baseline.profile_markdown)
 

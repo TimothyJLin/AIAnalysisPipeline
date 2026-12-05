@@ -14,6 +14,7 @@ import config
 from llm_client import MockCTILLMClient
 from run_pipeline import run_baseline, run_grounded
 from schemas import PipelineRunBundle
+from stage4_synthesize import build_comparison_table_html, format_paragraph_with_bold_quote
 from stage5_evaluate import build_side_by_side_reliability_figure, compute_cohen_kappa
 
 
@@ -123,3 +124,41 @@ def test_cohen_kappa_and_side_by_side_reliability_figure() -> None:
         assert fig.axes[1].get_title() == "Grounded & Calibrated Validator"
     finally:
         plt.close(fig)
+
+
+def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "ARTIFACTS_DIR", tmp_path / "artifacts")
+    monkeypatch.setattr(config, "HUMAN_EVAL_CSV_PATH", tmp_path / "human_eval_template.csv")
+    monkeypatch.setattr(config, "MITRE_STIX_PATH", tmp_path / "mitre_enterprise.json")
+
+    sample_raw = (
+        "CISA and partner agencies assess Volt Typhoon conducts long-term cyber operations.\n"
+        "Observed commands documented the actors invoking ntdsutil.exe to dump NTDS.dit for credential access.\n"
+        "The actors also maintain footholds on compromised network edge appliances."
+    )
+    quote = "invoking ntdsutil.exe to dump NTDS.dit"
+    para_html, matched = format_paragraph_with_bold_quote(sample_raw, quote)
+    assert matched is True
+    assert "<strong" in para_html
+    assert "Observed commands documented" in para_html
+    assert quote in para_html
+
+    mock_llm = MockCTILLMClient()
+    grounded_bundle = run_grounded(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
+    baseline_bundle = run_baseline(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
+
+    for bundle, only_surviving in ((grounded_bundle, True), (baseline_bundle, False)):
+        table_html, row_count = build_comparison_table_html(bundle, only_surviving=only_surviving)
+        assert row_count > 0
+        assert "table-layout:fixed" in table_html
+        assert "white-space:normal" in table_html
+        assert "overflow-wrap:break-word" in table_html
+        assert "<strong" in table_html
+        assert "__chunk_" not in table_html
+        assert "authoring_agency_confirmed" not in table_html
+        assert "s01_cisa" not in table_html
+        assert "\n\n" not in table_html
+        assert "<svg" not in table_html
+        assert not any(line.startswith("    ") for line in table_html.splitlines())
