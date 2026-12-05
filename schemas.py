@@ -65,6 +65,12 @@ class DeterministicCheckDetail(BaseModel):
     actor_alias_pass: bool
     deterministic_pass: bool
     notes: str = ""
+    # True when the normalized quote is an exact substring of the chunk (fuzzy pass may hide edits).
+    quote_exact: bool = False
+    # How the actor check passed: "chunk_named" | "doc_explicit" | "doc_contextual" | "failed".
+    actor_check_mode: str = ""
+    # True when the only actor evidence is an alias whose link to the target actor is disputed.
+    contested_alias: bool = False
 
 
 class ValidationResult(BaseModel):
@@ -90,6 +96,11 @@ class PipelineRunBundle(BaseModel):
 
     mode: Literal["grounded", "baseline"]
     actor: str
+    # "mock" | "live". Results from a mock backend are smoke tests and must never be reported.
+    backend: str = "unknown"
+    generator_model: str = ""
+    validator_model: str = ""
+    corpus_dir: str = ""
     chunks: list[ContextualChunk] = Field(default_factory=list)
     claims: list[AtomicClaim] = Field(default_factory=list)
     deterministic_details: dict[str, DeterministicCheckDetail] = Field(default_factory=dict)

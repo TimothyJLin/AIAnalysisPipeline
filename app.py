@@ -19,6 +19,7 @@ import streamlit as st
 from rapidfuzz import fuzz
 
 import config
+from corpus import doc_attribution
 from llm_client import get_llm_backend, has_live_api_keys
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text, strip_html_to_plain_text
@@ -36,6 +37,7 @@ from stage5_evaluate import (
     compute_cohen_kappa,
     compute_ece,
     compute_survival_metrics,
+    load_human_eval_labels,
 )
 
 # Sync Streamlit secrets -> os.environ with .env fallback on module load
@@ -48,12 +50,13 @@ st.set_page_config(
 )
 
 DEFAULT_TEST_PROMPT = (
-    "Assess Volt Typhoon's goals, TTPs, infrastructure, and victimology from joint "
-    "CISA/NSA/FBI advisories (AA23-144a & AA24-038a). Preserve all ICD 203 epistemic "
+    f"Assess {config.TARGET_TEST_ACTOR}'s goals, TTPs, infrastructure, and victimology from the "
+    "frozen public-source corpus. Preserve all ICD 203 epistemic "
     "qualifiers ('likely', 'assess with high confidence'), keep unconfirmed private-sector "
     "caveats distinct from agency observations, and cite verbatim receipts + MITRE ATT&CK IDs."
 )
 
+# Illustrative hand-written snippet for the walkthrough demo only. NOT a real advisory excerpt.
 DEFAULT_CUSTOM_EXCERPT = (
     "Joint Cybersecurity Advisory (CISA, NSA, FBI): Volt Typhoon maintains stealthy "
     "persistence using living-off-the-land techniques. Observed commands documented the "
@@ -267,7 +270,14 @@ def _run_grounded_and_baseline_pair(
 ) -> tuple[PipelineRunBundle, PipelineRunBundle]:
     """Run both Grounded Pipeline (Stages 0-4) and Naive Baseline on advisory_dir."""
     llm = get_llm_backend(force_mock=False, require_live=False)
-    mitre_index = MitreStixIndex()
+    mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+    attribution = doc_attribution(advisory_dir)
+    run_meta = {
+        "backend": "mock" if llm.is_mock else "live",
+        "generator_model": config.GENERATOR_MODEL,
+        "validator_model": config.VALIDATOR_MODEL,
+        "corpus_dir": str(advisory_dir),
+    }
     validator = (
         OpenWeightValidator(llm_fallback=llm)
         if validator_choice == "openweight"
@@ -277,7 +287,7 @@ def _run_grounded_and_baseline_pair(
     chunks = ingest_directory(advisory_dir, llm)
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
     claims = extract_all_claims(chunks=chunks, actor=actor, llm=llm)
-    det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
+    det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index, attribution)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
     surviving = filter_surviving_claims(claims, validations)
     grounded_md = synthesize_grounded_profile(actor=actor, surviving_pairs=surviving, llm=llm)
@@ -291,6 +301,7 @@ def _run_grounded_and_baseline_pair(
         validations=validations,
         reference_labels={v.claim_id: v.verdict for v in validations},
         profile_markdown=grounded_md,
+        **run_meta,
     )
 
     raw_advisories = read_raw_advisories_text(advisory_dir)
@@ -300,7 +311,7 @@ def _run_grounded_and_baseline_pair(
         actor=actor,
         llm=llm,
     )
-    base_det = run_deterministic_checks(base_claims, chunks_by_id, mitre_index)
+    base_det = run_deterministic_checks(base_claims, chunks_by_id, mitre_index, attribution)
     base_vals = validator.validate_claims(base_claims, chunks_by_id, base_det)
     baseline_bundle = PipelineRunBundle(
         mode="baseline",
@@ -312,6 +323,7 @@ def _run_grounded_and_baseline_pair(
         naive_probs=naive_probs,
         reference_labels={v.claim_id: v.verdict for v in base_vals},
         profile_markdown=base_md,
+        **run_meta,
     )
     return grounded_bundle, baseline_bundle
 
@@ -402,7 +414,7 @@ tab_walkthrough, tab_inspector, tab_blind, tab_metrics = st.tabs(
 with tab_walkthrough:
     walk_mode = st.radio(
         "Walkthrough Source",
-        options=["Cached Volt Typhoon Demo", "Run Custom Plain-Text Snippet"],
+        options=[f"Cached {config.TARGET_TEST_ACTOR} Run", "Run Custom Plain-Text Snippet"],
         horizontal=True,
         label_visibility="collapsed",
     )
@@ -411,16 +423,16 @@ with tab_walkthrough:
     walk_grounded = cached_grounded
     walk_baseline = cached_baseline
 
-    if walk_mode == "Cached Volt Typhoon Demo":
+    if walk_mode == f"Cached {config.TARGET_TEST_ACTOR} Run":
         st.info(DEFAULT_TEST_PROMPT)
-        with st.expander("View Plain-Text Input Advisories (CISA AA23-144a & AA24-038a)", expanded=False):
+        with st.expander(f"View Input Sources ({config.RAW_TEST_DIR.name})", expanded=False):
             advisories_preview = read_raw_advisories_text(config.RAW_TEST_DIR)
             for doc_id, text in advisories_preview.items():
                 st.markdown(f"**`{doc_id}`**")
                 st.text(text[:1200] + ("..." if len(text) > 1200 else ""))
     else:
         with st.form("walkthrough_custom_form"):
-            custom_actor = st.text_input("Threat Actor", value="Volt Typhoon")
+            custom_actor = st.text_input("Threat Actor (example snippet is illustrative)", value="Volt Typhoon")
             custom_prompt = st.text_area("Test Prompt", value=DEFAULT_TEST_PROMPT, height=80)
             custom_excerpt = st.text_area(
                 "Advisory Text (any HTML/CSS is stripped automatically to plain text)",
@@ -568,30 +580,27 @@ with tab_walkthrough:
         _render_flow_arrow("benchmark against normal one-shot LLM summary")
 
         # BOX 5: Measure Results (Stage 5)
-        g_y = np.array(
-            [
-                1 if walk_grounded.reference_labels.get(c.claim_id, "UNSUPPORTED") == "SUPPORTED" else 0
-                for c in walk_grounded.claims
-            ],
-            dtype=int,
+        # Brier uses HUMAN labels only (never the validator's own verdicts as ground truth).
+        _walk_labels = load_human_eval_labels(config.HUMAN_EVAL_CSV_PATH)
+
+        def _human_brier(bundle: PipelineRunBundle, probs_for) -> float | None:
+            pairs = [
+                (1 if _walk_labels[(bundle.mode, c.claim_id)] == "SUPPORTED" else 0, probs_for(c))
+                for c in bundle.claims
+                if (bundle.mode, c.claim_id) in _walk_labels
+            ]
+            if not pairs:
+                return None
+            y, pr = zip(*pairs)
+            return compute_brier_score(np.array(y, dtype=int), np.array(pr, dtype=float))
+
+        g_brier = _human_brier(
+            walk_grounded,
+            lambda c: g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0,
         )
-        g_probs = np.array(
-            [g_val_map[c.claim_id].calibrated_prob for c in walk_grounded.claims],
-            dtype=float,
-        )
-        b_y = np.array(
-            [
-                1 if walk_baseline.reference_labels.get(c.claim_id, "UNSUPPORTED") == "SUPPORTED" else 0
-                for c in walk_baseline.claims
-            ],
-            dtype=int,
-        )
-        b_probs = np.array(
-            [walk_baseline.naive_probs.get(c.claim_id, 0.90) for c in walk_baseline.claims],
-            dtype=float,
-        )
-        g_brier = compute_brier_score(g_y, g_probs)
-        b_brier = compute_brier_score(b_y, b_probs)
+        b_brier = _human_brier(walk_baseline, lambda c: walk_baseline.naive_probs.get(c.claim_id, 0.90))
+        if walk_grounded.backend != "live":
+            st.error("This run used the MOCK backend: smoke-test output, not results.")
 
         with st.container(border=True):
             st.markdown("**Measure Results (Stage 5)** — Verified Profile vs. Normal One-Shot LLM Summary")
@@ -611,37 +620,38 @@ with tab_walkthrough:
                 "0",
                 delta=f"-{b_surv['verdict_counts'].get('UNSUPPORTED', 0)} vs One-Shot",
             )
-            s4.metric(
-                "Brier Score (Lower = Better)",
-                f"{g_brier:.4f}",
-                delta=f"{g_brier - b_brier:+.4f} vs One-Shot ({b_brier:.4f})",
-                delta_color="inverse",
-            )
+            if g_brier is None or b_brier is None:
+                s4.metric("Brier Score (Lower = Better)", "n/a", help="Needs human labels for both arms.")
+            else:
+                s4.metric(
+                    "Brier Score (Lower = Better)",
+                    f"{g_brier:.4f}",
+                    delta=f"{g_brier - b_brier:+.4f} vs One-Shot ({b_brier:.4f})",
+                    delta_color="inverse",
+                )
 
         st.subheader("3. Final Output Comparisons")
 
-        diff_df = pd.DataFrame(
-            [
+        # Built from this run's data. (A hand-typed example table used to sit here and looked like results.)
+        b_val_map = {v.claim_id: v for v in walk_baseline.validations}
+        caught_rows = []
+        for c in walk_baseline.claims:
+            v = b_val_map.get(c.claim_id)
+            det = walk_baseline.deterministic_details.get(c.claim_id)
+            verdict = v.verdict if v else "NOT VALIDATED"
+            if verdict == "SUPPORTED" and (det is None or det.deterministic_pass):
+                continue
+            caught_rows.append(
                 {
-                    "Topic": "SOHO Router C2",
-                    "Source Advisory Wording": "\"The actors likely route initial C2 traffic through compromised SOHO routers\"",
-                    "One-Shot Baseline Output": "Upgraded to \"CISA confirmed ... always routes\" (92% conf)",
-                    "Grounded Profile Output": "Preserved as hedging='likely' with verbatim receipt (98%)",
-                },
-                {
-                    "Topic": "Edge Web Shells",
-                    "Source Advisory Wording": "\"Private sector industry reporting suggests... not independently confirmed\"",
-                    "One-Shot Baseline Output": "Misattributed to \"CISA and FBI confirmed\" (91% conf)",
-                    "Grounded Profile Output": "Caught as DISTORTED (6%) and excluded from final profile",
-                },
-                {
-                    "Topic": "MITRE Technique IDs",
-                    "Source Advisory Wording": "T1003.003, T1059.001, T1078, T1090.002, T1190, T1070.001",
-                    "One-Shot Baseline Output": "Hallucinated T1003.099 & T1190.099 (88–89% conf)",
-                    "Grounded Profile Output": "Blocked at Stage 2 STIX gate; 100% real MITRE IDs",
-                },
-            ]
-        )
+                    "One-shot claim": c.claim_text,
+                    "Cited source text": c.verbatim_quote,
+                    "Verdict": verdict,
+                    "Code-check notes": det.notes if det else "",
+                    "Stated confidence": f"{walk_baseline.naive_probs.get(c.claim_id, 0.0):.0%}",
+                }
+            )
+        st.caption(f"One-shot claims that failed a check in this run: {len(caught_rows)} of {len(walk_baseline.claims)}")
+        diff_df = pd.DataFrame(caught_rows)
         st.dataframe(diff_df, use_container_width=True, hide_index=True)
 
         col_naive, col_grounded = st.columns(2, gap="large")
@@ -667,7 +677,7 @@ with tab_walkthrough:
 with tab_inspector:
     source_options: list[str] = []
     if cached_grounded is not None:
-        source_options.append(f"Cached Run: {cached_grounded.actor} (raw_test)")
+        source_options.append(f"Cached Run: {cached_grounded.actor} ({cached_grounded.backend})")
     for run_label in st.session_state["custom_bundles"]:
         source_options.append(run_label)
     source_options.append("Upload CISA Advisory Files (.txt, .md, .pdf, .html)")
@@ -704,7 +714,7 @@ with tab_inspector:
                         claims = extract_all_claims(chunks=chunks, actor=actor_input, llm=llm)
 
                         st.write("Stage 2: Fact-checking quotes (>=92%) & MITRE STIX IDs...")
-                        mitre_index = MitreStixIndex()
+                        mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
                         det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
 
                         st.write(f"Stage 3: Scoring confidence via isolated `{validator_choice}` validator...")
@@ -733,6 +743,9 @@ with tab_inspector:
                         validations=validations,
                         reference_labels={v.claim_id: v.verdict for v in validations},
                         profile_markdown=profile_md,
+                        backend="mock" if llm.is_mock else "live",
+                        generator_model=config.GENERATOR_MODEL,
+                        validator_model=config.VALIDATOR_MODEL,
                     )
                     st.session_state["custom_bundles"][run_key] = new_bundle.model_dump()
                     st.session_state["last_uploaded_key"] = run_key
@@ -1078,16 +1091,16 @@ with tab_metrics:
             pred_verdicts: list[str] = []
             human_used = 0
             for claim in bundle.claims:
+                # Calibration is scored ONLY on human-labeled claims; the validator's own
+                # verdicts are never used as ground truth (that would be circular).
+                hv = human_map.get((bundle.mode, claim.claim_id))
+                if hv is None:
+                    continue
                 v = val_map.get(claim.claim_id)
                 pred_v = v.verdict if v else "UNSUPPORTED"
                 pred_verdicts.append(pred_v)
-
-                hv = human_map.get((bundle.mode, claim.claim_id))
-                if hv is not None:
-                    true_v = hv
-                    human_used += 1
-                else:
-                    true_v = bundle.reference_labels.get(claim.claim_id, pred_v)
+                true_v = hv
+                human_used += 1
                 true_verdicts.append(true_v)
                 y_bin.append(1 if true_v == "SUPPORTED" else 0)
 
@@ -1128,8 +1141,19 @@ with tab_metrics:
             kappa = compute_cohen_kappa(human_true_list, validator_pred_list)
             kappa_caption = f"Human vs. Validator ({len(human_true_list)} graded items)"
         else:
-            kappa = compute_cohen_kappa(g_true_v + b_true_v, g_pred_v + b_pred_v)
-            kappa_caption = "Validator vs. Audit Reference (grade >=2 cards in Blind Human Annotation for Human Kappa)"
+            kappa = float("nan")
+            kappa_caption = "not available: grade at least 2 cards in Blind Human Annotation"
+
+        if cached_grounded.backend != "live" or cached_baseline.backend != "live":
+            st.error(
+                "These bundles came from the MOCK backend (or predate backend tagging). "
+                "They are smoke-test output, not results. Rerun with --live before reporting."
+            )
+        if g_hum == 0 or b_hum == 0:
+            st.warning(
+                f"Brier, ECE and kappa need human labels for both arms "
+                f"(grounded: {g_hum}, baseline: {b_hum}). Until then they are shown as 0 and mean nothing."
+            )
 
         k1, k2, k3, k4 = st.columns(4)
         k1.metric(
@@ -1149,9 +1173,9 @@ with tab_metrics:
             delta=f"{g_ece - b_ece:+.4f} vs Baseline ({b_ece:.4f})",
             delta_color="inverse",
         )
-        k4.metric("Cohen's Kappa (κ)", f"{kappa:.4f}")
+        k4.metric("Cohen's Kappa (κ)", "n/a" if np.isnan(kappa) else f"{kappa:.4f}")
         st.caption(
-            f"**Label source:** `{g_hum + b_hum}` human annotations active; remaining items use audit reference. "
+            f"**Label source:** `{g_hum + b_hum}` human annotations; unlabeled claims are excluded from calibration. "
             f"**Kappa basis:** {kappa_caption}."
         )
 

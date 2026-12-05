@@ -1,0 +1,15 @@
+# AA24-038a: PRC State-Sponsored Actors Compromise and Maintain Persistent Access to U.S. Critical Infrastructure
+Joint Cybersecurity Advisory published by CISA, NSA, and FBI regarding Volt Typhoon (PRC state-sponsored cyber actor).
+
+## Strategic Intent and Pre-Positioning
+CISA, NSA, and FBI assess with high confidence that Volt Typhoon is pre-positioning on U.S. critical infrastructure IT networks to enable lateral movement to OT assets for disruptive or destructive cyberattacks in the event of a major geopolitical crisis. This behavior diverges from traditional cyber espionage focused solely on intellectual property theft.
+
+The actors have maintained undetected persistence inside some victim organizations for at least five years by abusing compromised valid accounts (T1078).
+
+## Victimology and Targeted Critical Infrastructure Sectors
+Confirmed Volt Typhoon compromises documented by authoring agencies span four primary U.S. critical infrastructure sectors: Communications, Energy, Transportation Systems, and Water and Wastewater Systems. Within the Energy and Water sectors, the actors targeted organizations managing operational technology networks and remote engineering workstations.
+
+## Edge Appliance Persistence and Third-Party Reporting Caveat
+Volt Typhoon exploited public-facing network appliances (T1190), including Ivanti Connect Secure and Citrix NetScaler gateways, to obtain initial footholds. Private sector industry reporting suggests the actors may stage custom web shells (T1505.003) on unpatched edge appliances, though authoring agencies have not independently confirmed this activity.
+
+To evade forensic triage, this group cleared targeted Windows Event Logs (T1070.001) after completing credential harvesting operations.

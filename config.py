@@ -14,7 +14,13 @@ load_dotenv(BASE_DIR / ".env")
 
 DATA_DIR = BASE_DIR / "data"
 RAW_TRAIN_DIR = DATA_DIR / "raw_train"
-RAW_TEST_DIR = DATA_DIR / "raw_test"
+# Frozen evaluation corpus for the target actor (real source texts + manifest.csv).
+# Override with CTI_CORPUS_DIR to point at another actor's corpus.
+CORPUS_ROOT = DATA_DIR / "corpus"
+RAW_TEST_DIR = Path(os.getenv("CTI_CORPUS_DIR", str(CORPUS_ROOT / "salt_typhoon")))
+CORPUS_MANIFEST_NAME = "manifest.csv"
+# Hand-written stand-in advisories. ONLY for offline smoke tests; never for reported results.
+SYNTHETIC_FIXTURES_DIR = DATA_DIR / "fixtures_synthetic"
 ARTIFACTS_DIR = DATA_DIR / "artifacts"
 MITRE_STIX_PATH = DATA_DIR / "mitre_enterprise.json"
 HUMAN_EVAL_CSV_PATH = DATA_DIR / "human_eval_template.csv"
@@ -25,11 +31,11 @@ MITRE_STIX_URL = (
 
 # Model defaults intentionally span DIFFERENT model families
 GENERATOR_MODEL = os.getenv("CTI_GENERATOR_MODEL", "openai/gpt-4o-mini")
-VALIDATOR_MODEL = os.getenv("CTI_VALIDATOR_MODEL", "anthropic/claude-3-5-sonnet-latest")
+VALIDATOR_MODEL = os.getenv("CTI_VALIDATOR_MODEL", "anthropic/claude-sonnet-5-5")
 OPENWEIGHT_MODEL = os.getenv("CTI_OPENWEIGHT_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 OPENWEIGHT_ENDPOINT = os.getenv("CTI_OPENWEIGHT_ENDPOINT", "").strip()
 
-TARGET_TEST_ACTOR = "Volt Typhoon"
+TARGET_TEST_ACTOR = os.getenv("CTI_TARGET_ACTOR", "Salt Typhoon")
 
 # Deterministic & Calibration Thresholds
 QUOTE_FUZZY_THRESHOLD = 92.0
@@ -104,14 +110,28 @@ ICD203_GUIDANCE: dict[str, list[str]] = {
 }
 
 ACTOR_ALIASES: dict[str, list[str]] = {
+    # Names that public reporting links to the Salt Typhoon cluster. Vendors do NOT agree that
+    # these are one group (see CONTESTED_ALIASES); a match here only means "the chunk names an
+    # actor that some source ties to Salt Typhoon", not that the link is established.
+    "Salt Typhoon": [
+        "salt typhoon",
+        "ghostemperor",
+        "ghost emperor",
+        "earth estries",
+        "famoussparrow",
+        "famous sparrow",
+        "unc2286",
+        "unc5807",
+        "redmike",
+        "operator panda",
+    ],
     "Volt Typhoon": [
         "volt typhoon",
         "vanguard panda",
         "bronze silhouette",
         "insidious taurus",
         "dev-0391",
-        "voltz",
-        "prc state-sponsored",
+        "voltzite",
     ],
     "APT29": [
         "apt29",
@@ -128,6 +148,12 @@ ACTOR_ALIASES: dict[str, list[str]] = {
         "plutonium",
         "dprk",
     ],
+}
+
+# Aliases whose equivalence to the target actor is disputed in the corpus itself.
+# Claims that rely on them are flagged so the failure analysis can count alias conflation.
+CONTESTED_ALIASES: dict[str, list[str]] = {
+    "Salt Typhoon": ["famoussparrow", "famous sparrow", "earth estries", "ghostemperor", "ghost emperor"],
 }
 
 
@@ -188,7 +214,7 @@ def enforce_model_separation(
 
 def ensure_directories() -> None:
     """Create standard data and artifact directories if missing."""
-    for directory in (DATA_DIR, RAW_TRAIN_DIR, RAW_TEST_DIR, ARTIFACTS_DIR):
+    for directory in (DATA_DIR, RAW_TRAIN_DIR, ARTIFACTS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
 
 

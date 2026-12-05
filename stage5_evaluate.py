@@ -391,30 +391,62 @@ def load_human_eval_labels(csv_path: Path) -> dict[tuple[str, str], VerdictLiter
 def _resolve_ground_truth(
     bundle: PipelineRunBundle,
     human_labels: dict[tuple[str, str], VerdictLiteral],
-) -> tuple[np.ndarray, str]:
-    """Resolve binary y_true (1 if SUPPORTED else 0) from human CSV or audit reference labels."""
-    val_by_id = {v.claim_id: v for v in bundle.validations}
-    used_human = 0
-    y_list: list[int] = []
-    for claim in bundle.claims:
-        hv = human_labels.get((bundle.mode, claim.claim_id))
-        if hv is not None:
-            used_human += 1
-            label = hv
-        elif claim.claim_id in bundle.reference_labels:
-            label = bundle.reference_labels[claim.claim_id]
-        else:
-            v = val_by_id.get(claim.claim_id)
-            label = v.verdict if v else "UNSUPPORTED"
-        y_list.append(1 if label == "SUPPORTED" else 0)
+) -> tuple[np.ndarray, np.ndarray, list[str], str]:
+    """Return (y_true, labeled_index, human_verdicts, label_source) using HUMAN labels only.
 
-    if used_human == len(bundle.claims) and len(bundle.claims) > 0:
-        source = "human_eval_template.csv"
-    elif used_human > 0:
-        source = f"mixed (human={used_human}, audit_reference={len(bundle.claims) - used_human})"
+    Claims without a human_verdict are left out of calibration metrics. They are never filled in
+    with the validator's own verdict: grading the validator against itself is circular and gives
+    meaningless near-zero Brier/ECE.
+    """
+    y_list: list[int] = []
+    idx: list[int] = []
+    verdicts: list[str] = []
+    for i, claim in enumerate(bundle.claims):
+        hv = human_labels.get((bundle.mode, claim.claim_id))
+        if hv is None:
+            continue
+        idx.append(i)
+        verdicts.append(hv)
+        y_list.append(1 if hv == "SUPPORTED" else 0)
+
+    n, total = len(idx), len(bundle.claims)
+    if n == 0:
+        source = "none: fill human_verdict in human_eval_template.csv"
+    elif n == total:
+        source = f"human ({n}/{total} claims)"
     else:
-        source = "audit_reference (human_verdict column blank)"
-    return np.array(y_list, dtype=int), source
+        source = f"human sample ({n}/{total} claims)"
+    return np.array(y_list, dtype=int), np.array(idx, dtype=int), verdicts, source
+
+
+def _calibration_block(
+    y: np.ndarray, probs_all: np.ndarray, idx: np.ndarray
+) -> dict[str, Any]:
+    if len(idx) == 0:
+        return {"brier_score": None, "ece": None, "human_supported_rate": None}
+    probs = probs_all[idx]
+    return {
+        "brier_score": round(compute_brier_score(y, probs), 4),
+        "ece": round(compute_ece(y, probs), 4),
+        "human_supported_rate": round(float(np.mean(y)), 4),
+    }
+
+
+def _validator_agreement(
+    bundle: PipelineRunBundle, idx: np.ndarray, human_verdicts: list[str]
+) -> dict[str, Any]:
+    """How often the pipeline's validator agrees with the human label (RQ4)."""
+    if len(idx) == 0:
+        return {"n_human_labeled": 0, "validator_human_accuracy": None, "validator_human_kappa": None}
+    val_by_id = {v.claim_id: v.verdict for v in bundle.validations}
+    preds = [val_by_id.get(bundle.claims[i].claim_id, "UNSUPPORTED") for i in idx]
+    acc = float(np.mean([p == h for p, h in zip(preds, human_verdicts)]))
+    kappa = compute_cohen_kappa(human_verdicts, preds)
+    return {
+        "n_human_labeled": int(len(idx)),
+        "validator_human_accuracy": round(acc, 4),
+        "validator_human_kappa": None if np.isnan(kappa) else round(float(kappa), 4),
+    }
 
 
 def evaluate_runs(
@@ -424,62 +456,76 @@ def evaluate_runs(
     plot_path: Path = config.ARTIFACTS_DIR / "reliability_curve.png",
     platt_calibrator: PlattCalibrator | None = None,
 ) -> dict[str, Any]:
-    """Compare Grounded Pipeline vs Naive Baseline on Survival %, Brier Score, and ECE."""
+    """Compare Grounded Pipeline vs Naive Baseline.
+
+    Survival metrics come from the pipeline's own gates. Brier/ECE and validator agreement are
+    computed ONLY on human-labeled claims (None until labels exist).
+    """
     human_labels = load_human_eval_labels(csv_path)
 
-    g_y, g_label_src = _resolve_ground_truth(grounded, human_labels)
+    g_y, g_idx, g_hv, g_label_src = _resolve_ground_truth(grounded, human_labels)
     g_val_map = {v.claim_id: v for v in grounded.validations}
     g_probs = np.array(
-        [g_val_map[c.claim_id].calibrated_prob for c in grounded.claims],
+        [g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0 for c in grounded.claims],
         dtype=float,
     )
-    if platt_calibrator is not None:
-        g_probs_platt = platt_calibrator.transform(g_probs)
-    else:
-        g_probs_platt = g_probs
 
-    b_y, b_label_src = _resolve_ground_truth(baseline, human_labels)
+    b_y, b_idx, b_hv, b_label_src = _resolve_ground_truth(baseline, human_labels)
     b_probs = np.array(
         [baseline.naive_probs.get(c.claim_id, 0.90) for c in baseline.claims],
         dtype=float,
     )
 
-    g_survival = compute_survival_metrics(grounded.claims, grounded.validations)
-    b_survival = compute_survival_metrics(baseline.claims, baseline.validations)
+    g_block = _calibration_block(g_y, g_probs, g_idx)
+    b_block = _calibration_block(b_y, b_probs, b_idx)
 
-    g_brier = compute_brier_score(g_y, g_probs)
-    g_ece = compute_ece(g_y, g_probs)
-    b_brier = compute_brier_score(b_y, b_probs)
-    b_ece = compute_ece(b_y, b_probs)
+    g_platt: dict[str, Any] = {}
+    if platt_calibrator is not None and platt_calibrator._fitted and len(g_idx):
+        g_probs_platt = platt_calibrator.transform(g_probs)
+        g_platt = {
+            "brier_platt": round(compute_brier_score(g_y, g_probs_platt[g_idx]), 4),
+            "ece_platt": round(compute_ece(g_y, g_probs_platt[g_idx]), 4),
+        }
 
-    plot_series = {
-        "Grounded Pipeline": (g_y, g_probs),
-        "Naive Baseline": (b_y, b_probs),
-    }
-    if platt_calibrator is not None and platt_calibrator._fitted:
-        plot_series["Grounded + Platt"] = (g_y, g_probs_platt)
+    plot_series: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    if len(g_idx):
+        plot_series["Grounded Pipeline"] = (g_y, g_probs[g_idx])
+    if len(b_idx):
+        plot_series["Naive Baseline"] = (b_y, b_probs[b_idx])
+    if plot_series:
+        plot_reliability_diagram(plot_series, plot_path)
 
-    plot_reliability_diagram(plot_series, plot_path)
+    def det_breakdown(bundle: PipelineRunBundle) -> dict[str, Any]:
+        dets = list(bundle.deterministic_details.values())
+        modes: dict[str, int] = {}
+        for d in dets:
+            modes[d.actor_check_mode or "unknown"] = modes.get(d.actor_check_mode or "unknown", 0) + 1
+        return {
+            "quote_exact_count": sum(1 for d in dets if d.quote_exact),
+            "quote_fuzzy_only_count": sum(1 for d in dets if d.quote_pass and not d.quote_exact),
+            "contested_alias_count": sum(1 for d in dets if d.contested_alias),
+            "actor_check_modes": modes,
+        }
 
     return {
+        "backend": {"grounded": grounded.backend, "baseline": baseline.backend},
         "grounded": {
-            **g_survival,
-            "brier_score": round(g_brier, 4),
-            "ece": round(g_ece, 4),
-            "brier_platt": round(compute_brier_score(g_y, g_probs_platt), 4),
-            "ece_platt": round(compute_ece(g_y, g_probs_platt), 4),
+            **compute_survival_metrics(grounded.claims, grounded.validations),
+            **det_breakdown(grounded),
+            **g_block,
+            **g_platt,
+            **_validator_agreement(grounded, g_idx, g_hv),
             "label_source": g_label_src,
             "mean_predicted_prob": round(float(np.mean(g_probs)) if len(g_probs) else 0.0, 4),
-            "empirical_support_rate": round(float(np.mean(g_y)) if len(g_y) else 0.0, 4),
         },
         "baseline": {
-            **b_survival,
-            "brier_score": round(b_brier, 4),
-            "ece": round(b_ece, 4),
+            **compute_survival_metrics(baseline.claims, baseline.validations),
+            **det_breakdown(baseline),
+            **b_block,
+            **_validator_agreement(baseline, b_idx, b_hv),
             "label_source": b_label_src,
             "mean_predicted_prob": round(float(np.mean(b_probs)) if len(b_probs) else 0.0, 4),
-            "empirical_support_rate": round(float(np.mean(b_y)) if len(b_y) else 0.0, 4),
         },
-        "reliability_curve_path": str(plot_path),
+        "reliability_curve_path": str(plot_path) if plot_series else None,
         "human_eval_csv_path": str(csv_path),
     }

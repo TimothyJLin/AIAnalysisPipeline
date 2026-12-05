@@ -10,6 +10,7 @@ import pymupdf
 from bs4 import BeautifulSoup
 
 import config
+from corpus import corpus_files, missing_sources
 from llm_client import LLMBackend
 from schemas import ContextualChunk
 
@@ -228,6 +229,18 @@ def parse_pdf_sections(pdf_path: Path) -> tuple[str, str, list[tuple[str, str]]]
         doc.close()
 
 
+def parse_any(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
+    """Dispatch to the right parser by file suffix."""
+    suffix = path.suffix.lower()
+    if suffix in {".html", ".htm"}:
+        return parse_html_sections(path)
+    if suffix == ".pdf":
+        return parse_pdf_sections(path)
+    if suffix in {".txt", ".md"}:
+        return parse_text_sections(path)
+    raise ValueError(f"Unsupported advisory format: {path.suffix}")
+
+
 def _enforce_two_sentences(header: str, fallback: str) -> str:
     """Normalize LLM situating header to strictly 2 sentences."""
     cleaned = _clean_whitespace(header)
@@ -271,18 +284,8 @@ def read_raw_advisories_text(input_dir: Path) -> dict[str, str]:
     if not input_dir.exists():
         return advisories
 
-    for path in sorted(input_dir.iterdir()):
-        if not path.is_file():
-            continue
-        suffix = path.suffix.lower()
-        if suffix in {".txt", ".md"}:
-            title, preamble, sections = parse_text_sections(path)
-        elif suffix in {".html", ".htm"}:
-            title, preamble, sections = parse_html_sections(path)
-        elif suffix == ".pdf":
-            title, preamble, sections = parse_pdf_sections(path)
-        else:
-            continue
+    for path in corpus_files(input_dir):
+        title, preamble, sections = parse_any(path)
         body = "\n\n".join(f"## {sec}\n{txt}" for sec, txt in sections)
         advisories[path.stem] = f"# {title}\n{preamble}\n\n{body}"
     return advisories
@@ -290,15 +293,7 @@ def read_raw_advisories_text(input_dir: Path) -> dict[str, str]:
 
 def ingest_file(file_path: Path, llm: LLMBackend) -> list[ContextualChunk]:
     """Ingest a single TXT, MD, HTML, or PDF advisory into ContextualChunk objects."""
-    suffix = file_path.suffix.lower()
-    if suffix in {".txt", ".md"}:
-        doc_title, doc_preamble, sections = parse_text_sections(file_path)
-    elif suffix in {".html", ".htm"}:
-        doc_title, doc_preamble, sections = parse_html_sections(file_path)
-    elif suffix == ".pdf":
-        doc_title, doc_preamble, sections = parse_pdf_sections(file_path)
-    else:
-        raise ValueError(f"Unsupported advisory format: {file_path.suffix}")
+    doc_title, doc_preamble, sections = parse_any(file_path)
 
     doc_id = file_path.stem
     chunks: list[ContextualChunk] = []
@@ -324,12 +319,18 @@ def ingest_file(file_path: Path, llm: LLMBackend) -> list[ContextualChunk]:
 
 
 def ingest_directory(input_dir: Path, llm: LLMBackend) -> list[ContextualChunk]:
-    """Ingest all TXT, MD, HTML, and PDF advisories in input_dir into ContextualChunk objects."""
-    if not input_dir.exists():
-        raise FileNotFoundError(f"Advisory directory does not exist: {input_dir}")
+    """Ingest the corpus in input_dir (filtered by its manifest, if any) into ContextualChunks."""
+    files = corpus_files(input_dir)
+    missing = missing_sources(input_dir)
+    if missing:
+        print(
+            f"[WARN] {len(missing)} included source(s) have no saved file in {input_dir}: "
+            + ", ".join(missing)
+        )
+    if not files:
+        raise FileNotFoundError(f"No source files to ingest in {input_dir}.")
 
     all_chunks: list[ContextualChunk] = []
-    for path in sorted(input_dir.iterdir()):
-        if path.is_file() and path.suffix.lower() in {".txt", ".md", ".html", ".htm", ".pdf"}:
-            all_chunks.extend(ingest_file(path, llm))
+    for path in files:
+        all_chunks.extend(ingest_file(path, llm))
     return all_chunks

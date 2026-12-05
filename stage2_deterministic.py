@@ -75,13 +75,31 @@ def build_seed_stix_bundle() -> dict:
     }
 
 
+SEED_BUNDLE_ID = "bundle--cti-receipts-enterprise-seed"
+
+
+def _is_seed_bundle(stix_path: Path) -> bool:
+    try:
+        return json.loads(stix_path.read_text(encoding="utf-8")).get("id") == SEED_BUNDLE_ID
+    except Exception:
+        return False
+
+
 def ensure_mitre_stix_cached(
     stix_path: Path = config.MITRE_STIX_PATH,
     url: str = config.MITRE_STIX_URL,
+    allow_seed: bool = True,
 ) -> Path:
-    """Download and cache MITRE Enterprise STIX 2.1 JSON locally, with offline STIX fallback."""
+    """Download and cache the MITRE Enterprise STIX 2.1 bundle.
+
+    The 30-technique offline seed is a smoke-test stand-in only: with allow_seed=False (live runs)
+    a cached seed is replaced by the real bundle, and a failed download raises instead of
+    silently marking most real techniques as invalid.
+    """
     if stix_path.exists() and stix_path.stat().st_size > 0:
-        return stix_path
+        if allow_seed or not _is_seed_bundle(stix_path):
+            return stix_path
+        print(f"[INFO] {stix_path.name} is the 30-technique offline seed; downloading the real ATT&CK bundle.")
 
     stix_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -92,6 +110,11 @@ def ensure_mitre_stix_cached(
             stix_path.write_text(json.dumps(payload), encoding="utf-8")
             return stix_path
     except Exception as exc:
+        if not allow_seed:
+            raise RuntimeError(
+                f"Could not download the MITRE ATT&CK bundle from {url} ({exc}). Live runs refuse the "
+                f"30-technique seed. Download it manually to {stix_path} and rerun."
+            ) from exc
         print(
             f"[INFO] Could not download live MITRE STIX bundle ({exc}); "
             f"writing offline Enterprise STIX 2.1 bundle to {stix_path.name}."
@@ -105,9 +128,10 @@ def ensure_mitre_stix_cached(
 class MitreStixIndex:
     """In-memory index of active MITRE ATT&CK Enterprise techniques from STIX 2.1 JSON."""
 
-    def __init__(self, stix_path: Path = config.MITRE_STIX_PATH) -> None:
-        resolved_path = ensure_mitre_stix_cached(stix_path)
+    def __init__(self, stix_path: Path | None = None, allow_seed: bool = True) -> None:
+        resolved_path = ensure_mitre_stix_cached(stix_path or config.MITRE_STIX_PATH, allow_seed=allow_seed)
         data = json.loads(resolved_path.read_text(encoding="utf-8"))
+        self.is_seed = data.get("id") == SEED_BUNDLE_ID
         self.active_techniques: dict[str, str] = {}
         self.deprecated_or_revoked: set[str] = set()
 
@@ -150,18 +174,76 @@ def verify_quote_fuzzy(
     return score, score >= threshold
 
 
+def verify_quote_exact(verbatim_quote: str, raw_text: str) -> bool:
+    """True when the whitespace/case-normalized quote is a literal substring of raw_text."""
+    norm_quote = _norm(verbatim_quote)
+    return len(norm_quote) >= config.MIN_QUOTE_CHARS and norm_quote in _norm(raw_text)
+
+
+_NUMBER_RE = re.compile(r"\d[\d,./:-]*\d|\d")
+
+
+def numbers_preserved(verbatim_quote: str, raw_text: str) -> bool:
+    """Every number-like token in the quote (counts, dates, CVE IDs, versions) occurs in raw_text.
+
+    Fuzzy matching scores '10,000' vs '1,000' at ~98, so a non-exact quote may only pass when
+    its numbers are untouched.
+    """
+    norm_raw = _norm(raw_text)
+    return all(tok in norm_raw for tok in _NUMBER_RE.findall(_norm(verbatim_quote)))
+
+
 def verify_actor_alias(actor: str, chunk: ContextualChunk) -> bool:
-    """Confirm the claimed actor or a recognized alias appears in the chunk or situating header."""
-    haystack = _norm(f"{chunk.situating_header} {chunk.raw_text}")
+    """Confirm the claimed actor or a recognized alias appears in the chunk's own raw_text.
+
+    The LLM-written situating header is deliberately NOT searched: it is generated text and
+    can name the actor even when the source passage does not.
+    """
+    haystack = _norm(chunk.raw_text)
     aliases = list(config.ACTOR_ALIASES.get(actor, []))
     aliases.append(actor.lower())
     return any(alias.lower() in haystack for alias in aliases)
+
+
+def resolve_actor_check(
+    actor: str,
+    chunk: ContextualChunk,
+    attribution: str = "unknown",
+) -> tuple[bool, str, bool]:
+    """Return (passed, mode, contested_alias).
+
+    * chunk text names the actor or an alias          -> chunk_named
+    * else, manifest says the doc is about the actor  -> doc_explicit / doc_contextual
+    * contested documents must name an alias in the chunk, and are flagged
+    """
+    named = verify_actor_alias(actor, chunk)
+    haystack = _norm(chunk.raw_text)
+    names_target = actor.lower() in haystack
+    contested_terms = [a.lower() for a in config.CONTESTED_ALIASES.get(actor, [])]
+    only_contested = (
+        named
+        and not names_target
+        and any(t in haystack for t in contested_terms)
+        and not any(
+            a.lower() in haystack
+            for a in config.ACTOR_ALIASES.get(actor, [])
+            if a.lower() not in contested_terms
+        )
+    )
+    contested = attribution == "contested" or only_contested
+
+    if named:
+        return True, "chunk_named", contested
+    if attribution in {"explicit", "contextual"}:
+        return True, f"doc_{attribution}", False
+    return False, "failed", contested
 
 
 def check_claim_deterministic(
     claim: AtomicClaim,
     chunk: ContextualChunk | None,
     mitre_index: MitreStixIndex,
+    attribution: str = "unknown",
 ) -> DeterministicCheckDetail:
     """Run all deterministic checks (quote fuzzy match, MITRE ID existence, actor alias)."""
     if chunk is None:
@@ -173,19 +255,28 @@ def check_claim_deterministic(
             actor_alias_pass=False,
             deterministic_pass=False,
             notes=f"Referenced chunk '{claim.chunk_id}' not found.",
+            actor_check_mode="failed",
         )
 
-    quote_score, quote_pass = verify_quote_fuzzy(claim.verbatim_quote, chunk.raw_text)
+    quote_score, fuzzy_pass = verify_quote_fuzzy(claim.verbatim_quote, chunk.raw_text)
+    quote_exact = verify_quote_exact(claim.verbatim_quote, chunk.raw_text)
+    numbers_ok = numbers_preserved(claim.verbatim_quote, chunk.raw_text)
+    quote_pass = quote_exact or (fuzzy_pass and numbers_ok)
     mitre_valid = mitre_index.is_valid_id(claim.mitre_id)
-    actor_alias_pass = verify_actor_alias(claim.actor, chunk)
+    actor_alias_pass, actor_mode, contested = resolve_actor_check(claim.actor, chunk, attribution)
     deterministic_pass = quote_pass and mitre_valid and actor_alias_pass
 
     failures: list[str] = []
     if not quote_pass:
-        failures.append(
-            f"quote_partial_ratio={quote_score:.1f} < {config.QUOTE_FUZZY_THRESHOLD:.1f} "
-            f"(or len < {config.MIN_QUOTE_CHARS})"
-        )
+        if fuzzy_pass and not numbers_ok:
+            failures.append(
+                f"quote fuzzy-matches ({quote_score:.1f}) but a number in it is not in the source"
+            )
+        else:
+            failures.append(
+                f"quote_partial_ratio={quote_score:.1f} < {config.QUOTE_FUZZY_THRESHOLD:.1f} "
+                f"(or len < {config.MIN_QUOTE_CHARS})"
+            )
     if not mitre_valid:
         failures.append(f"invalid/revoked MITRE ID '{claim.mitre_id}'")
     if not actor_alias_pass:
@@ -199,6 +290,9 @@ def check_claim_deterministic(
         actor_alias_pass=actor_alias_pass,
         deterministic_pass=deterministic_pass,
         notes="; ".join(failures) if failures else "All deterministic checks passed.",
+        quote_exact=quote_exact,
+        actor_check_mode=actor_mode,
+        contested_alias=contested,
     )
 
 
@@ -206,11 +300,18 @@ def run_deterministic_checks(
     claims: list[AtomicClaim],
     chunks_by_id: dict[str, ContextualChunk],
     mitre_index: MitreStixIndex | None = None,
+    attribution_by_doc: dict[str, str] | None = None,
 ) -> dict[str, DeterministicCheckDetail]:
-    """Run deterministic Stage 2 checks for every extracted AtomicClaim."""
+    """Run deterministic Stage 2 checks for every extracted AtomicClaim.
+
+    attribution_by_doc comes from the corpus manifest (corpus.doc_attribution); without it the
+    actor must be named inside each chunk.
+    """
     index = mitre_index or MitreStixIndex()
+    attribution_by_doc = attribution_by_doc or {}
     results: dict[str, DeterministicCheckDetail] = {}
     for claim in claims:
         chunk = chunks_by_id.get(claim.chunk_id)
-        results[claim.claim_id] = check_claim_deterministic(claim, chunk, index)
+        attribution = attribution_by_doc.get(claim.doc_id, "unknown")
+        results[claim.claim_id] = check_claim_deterministic(claim, chunk, index, attribution)
     return results

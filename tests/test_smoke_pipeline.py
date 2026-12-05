@@ -46,7 +46,7 @@ def test_strict_model_separation(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_html_and_pdf_ingest(tmp_path: Path) -> None:
     llm = MockCTILLMClient()
-    txt_file = config.RAW_TEST_DIR / "cisa_aa23_144a_volt_typhoon_lotl.txt"
+    txt_file = config.SYNTHETIC_FIXTURES_DIR / "cisa_aa23_144a_volt_typhoon_lotl.txt"
     title, _, sections = parse_text_sections(txt_file)
     assert "AA23-144a" in title
     assert len(sections) >= 3
@@ -195,7 +195,7 @@ def test_rlcr_reward_and_synthetic_non_leakage(tmp_path: Path) -> None:
     )
     assert pytest.approx(batch_scores[0], abs=1e-6) == 2.0
 
-    # Synthetic pair generation on raw_train/ must have zero Volt Typhoon leakage
+    # Synthetic pair generation on raw_train/ must have zero leakage of the target test actor
     out_jsonl = tmp_path / "pairs.jsonl"
     pairs = generate_synthetic_pairs(
         train_dir=config.RAW_TRAIN_DIR,
@@ -203,14 +203,15 @@ def test_rlcr_reward_and_synthetic_non_leakage(tmp_path: Path) -> None:
         llm=MockCTILLMClient(),
     )
     assert len(pairs) >= 9
-    assert all("volt typhoon" not in p["prompt"].lower() for p in pairs)
+    target = config.TARGET_TEST_ACTOR.lower()
+    assert all(target not in p["prompt"].lower() for p in pairs)
 
     leaked_chunk = ContextualChunk(
         doc_id="bad",
         chunk_id="bad_1",
         section_title="Leak",
-        situating_header="Mentions Volt Typhoon.",
-        raw_text="Volt Typhoon activity.",
+        situating_header=f"Mentions {config.TARGET_TEST_ACTOR}.",
+        raw_text=f"{config.TARGET_TEST_ACTOR} activity.",
     )
     with pytest.raises(ValueError, match="Data leakage detected"):
         assert_no_test_actor_leakage([leaked_chunk])
@@ -226,17 +227,42 @@ def test_end_to_end_pipeline_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(config, "MITRE_STIX_PATH", stix_path)
 
     llm = MockCTILLMClient()
-    grounded = run_grounded(actor=config.TARGET_TEST_ACTOR, input_dir=config.RAW_TEST_DIR, llm=llm)
-    baseline = run_baseline(actor=config.TARGET_TEST_ACTOR, input_dir=config.RAW_TEST_DIR, llm=llm)
-    report = run_eval(actor=config.TARGET_TEST_ACTOR, input_dir=config.RAW_TEST_DIR, llm=llm)
+    fixtures = config.SYNTHETIC_FIXTURES_DIR  # hand-written stand-ins: smoke test only
+    actor = "Volt Typhoon"
+    grounded = run_grounded(actor=actor, input_dir=fixtures, llm=llm)
+    baseline = run_baseline(actor=actor, input_dir=fixtures, llm=llm)
+    assert grounded.backend == "mock" and baseline.backend == "mock"
+
+    # Mock bundles must not be evaluated unless explicitly allowed
+    with pytest.raises(SystemExit, match="Refusing to evaluate"):
+        run_eval(actor=actor, input_dir=fixtures, llm=llm)
+
+    # Without human labels, calibration metrics are absent, not computed against the validator
+    report = run_eval(actor=actor, input_dir=fixtures, llm=llm, allow_mock=True)
+    assert "WARNING" in report
+    assert report["grounded"]["brier_score"] is None
+    assert report["grounded"]["n_human_labeled"] == 0
 
     assert (artifacts_dir / "grounded_profile.md").exists()
     assert (artifacts_dir / "baseline_profile.md").exists()
-    assert (artifacts_dir / "reliability_curve.png").stat().st_size > 1000
     assert human_csv.exists()
     assert grounded.profile_markdown.strip() != ""
-    assert report["grounded"]["brier_score"] < report["baseline"]["brier_score"]
-    assert report["grounded"]["ece"] < report["baseline"]["ece"]
+
+    # Fill human labels for every row, then calibration metrics appear and use them
+    import csv as _csv
+
+    rows = list(_csv.DictReader(human_csv.open(encoding="utf-8")))
+    for r in rows:
+        r["human_verdict"] = "SUPPORTED"
+    with human_csv.open("w", encoding="utf-8", newline="") as f:
+        w = _csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+    report = run_eval(actor=actor, input_dir=fixtures, llm=llm, allow_mock=True)
+    assert report["grounded"]["n_human_labeled"] == report["grounded"]["total_claims"]
+    assert report["grounded"]["brier_score"] is not None
+    assert report["grounded"]["human_supported_rate"] == 1.0
+    assert (artifacts_dir / "reliability_curve.png").stat().st_size > 1000
 
     # Sanity-check single-class Brier helper
     assert compute_brier_score(np.array([1, 1]), np.array([0.9, 0.9])) < 0.02

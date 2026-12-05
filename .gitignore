@@ -21,3 +21,9 @@ wandb/
 # OS / editor files
 .DS_Store
 Thumbs.db
+
+# Generated per run - never commit (mock output was once mistaken for results)
+data/artifacts/
+data/human_eval_template.csv
+# ~40 MB; downloaded on first live run
+data/mitre_enterprise.json

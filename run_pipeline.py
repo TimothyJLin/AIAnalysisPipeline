@@ -10,6 +10,7 @@ from typing import Literal
 import numpy as np
 
 import config
+from corpus import doc_attribution
 from llm_client import LLMBackend, get_llm_backend
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text
@@ -54,6 +55,16 @@ def _infer_audit_reference_labels(
         det_details=bundle.deterministic_details,
     )
     return {v.claim_id: v.verdict for v in audit_vals}
+
+
+def _run_metadata(llm: LLMBackend, input_dir: Path) -> dict[str, str]:
+    """Provenance stamped on every bundle so mock smoke-test output can never be reported."""
+    return {
+        "backend": "mock" if llm.is_mock else "live",
+        "generator_model": config.GENERATOR_MODEL,
+        "validator_model": config.VALIDATOR_MODEL,
+        "corpus_dir": str(input_dir),
+    }
 
 
 def _bundle_path(mode: Literal["grounded", "baseline"]) -> Path:
@@ -102,8 +113,10 @@ def run_grounded(
     print(f"  -> Extracted {len(claims)} AtomicClaims.")
 
     print("[Stage 2] Running deterministic quote fuzzy-match, MITRE STIX, and actor checks ...")
-    mitre_index = MitreStixIndex()
-    det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
+    mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+    det_details = run_deterministic_checks(
+        claims, chunks_by_id, mitre_index, attribution_by_doc=doc_attribution(input_dir)
+    )
     det_pass_count = sum(1 for d in det_details.values() if d.deterministic_pass)
     print(f"  -> Deterministic pass: {det_pass_count}/{len(claims)}.")
 
@@ -125,6 +138,7 @@ def run_grounded(
     bundle = PipelineRunBundle(
         mode="grounded",
         actor=actor,
+        **_run_metadata(llm, input_dir),
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -165,8 +179,10 @@ def run_baseline(
         llm=llm,
     )
 
-    mitre_index = MitreStixIndex()
-    det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index)
+    mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+    det_details = run_deterministic_checks(
+        claims, chunks_by_id, mitre_index, attribution_by_doc=doc_attribution(input_dir)
+    )
     validator = _select_validator(validator_kind, llm)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
@@ -177,6 +193,7 @@ def run_baseline(
     bundle = PipelineRunBundle(
         mode="baseline",
         actor=actor,
+        **_run_metadata(llm, input_dir),
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -198,31 +215,33 @@ def run_baseline(
     return bundle
 
 
-def _fit_demo_platt(grounded: PipelineRunBundle) -> PlattCalibrator:
-    """Fit PlattCalibrator on synthetic train pairs if available, else leave-one-out safe fallback."""
-    cal = PlattCalibrator()
-    synth_path = config.ARTIFACTS_DIR / "rlcr_synthetic_pairs.jsonl"
-    if synth_path.exists():
-        probs, ys = [], []
-        for line in synth_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            lbl = row.get("true_label", "UNSUPPORTED")
-            ys.append(1 if lbl == "SUPPORTED" else 0)
-            probs.append(0.90 if lbl == "SUPPORTED" else 0.15)
-        if probs:
-            cal.fit(np.array(probs), np.array(ys))
-            return cal
+def _fit_platt_on_human_labels(grounded: PipelineRunBundle) -> PlattCalibrator | None:
+    """Fit Platt scaling on human-labeled grounded claims only (needs both classes, >= 10 labels).
 
+    Fitting and scoring on the same labels is optimistic; report Platt numbers as in-sample.
+    """
+    from stage5_evaluate import load_human_eval_labels
+
+    labels = load_human_eval_labels(config.HUMAN_EVAL_CSV_PATH)
     val_map = {v.claim_id: v for v in grounded.validations}
-    g_probs = np.array([val_map[c.claim_id].calibrated_prob for c in grounded.claims], dtype=float)
-    g_y = np.array(
-        [1 if grounded.reference_labels.get(c.claim_id) == "SUPPORTED" else 0 for c in grounded.claims],
-        dtype=int,
-    )
-    cal.fit(g_probs, g_y)
+    probs, ys = [], []
+    for c in grounded.claims:
+        hv = labels.get(("grounded", c.claim_id))
+        if hv is None or c.claim_id not in val_map:
+            continue
+        probs.append(val_map[c.claim_id].calibrated_prob)
+        ys.append(1 if hv == "SUPPORTED" else 0)
+    if len(ys) < 10 or len(set(ys)) < 2:
+        return None
+    cal = PlattCalibrator()
+    cal.fit(np.array(probs, dtype=float), np.array(ys, dtype=int))
     return cal
+
+
+def _fmt(value: float | None, pct: bool = False) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value * 100:.1f}%" if pct else f"{value:.4f}"
 
 
 def run_eval(
@@ -230,8 +249,9 @@ def run_eval(
     input_dir: Path,
     llm: LLMBackend,
     validator_kind: Literal["api", "openweight"] = "api",
+    allow_mock: bool = False,
 ) -> dict:
-    """Evaluate Grounded Pipeline vs Naive Baseline and plot Reliability Curve."""
+    """Evaluate Grounded Pipeline vs Naive Baseline and plot the reliability curve."""
     grounded = _load_bundle("grounded")
     if grounded is None:
         grounded = run_grounded(actor=actor, input_dir=input_dir, llm=llm, validator_kind=validator_kind)
@@ -240,37 +260,50 @@ def run_eval(
     if baseline is None:
         baseline = run_baseline(actor=actor, input_dir=input_dir, llm=llm, validator_kind=validator_kind)
 
-    platt = _fit_demo_platt(grounded)
+    not_live = [b.mode for b in (grounded, baseline) if b.backend != "live"]
+    if not_live and not allow_mock:
+        raise SystemExit(
+            f"Refusing to evaluate: the {', '.join(not_live)} bundle(s) came from a mock or unknown "
+            "backend, so their numbers are not results. Delete data/artifacts/*_bundle.json, rerun "
+            "with --live, or pass --allow-mock for a smoke test."
+        )
+
     report = evaluate_runs(
         grounded=grounded,
         baseline=baseline,
         csv_path=config.HUMAN_EVAL_CSV_PATH,
         plot_path=config.ARTIFACTS_DIR / "reliability_curve.png",
-        platt_calibrator=platt,
+        platt_calibrator=_fit_platt_on_human_labels(grounded),
     )
+    if not_live:
+        report["WARNING"] = "MOCK BACKEND: smoke-test output, not a result. Do not report these numbers."
 
     metrics_path = config.ARTIFACTS_DIR / "eval_metrics.json"
     metrics_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     g = report["grounded"]
     b = report["baseline"]
-    print("\n=== Stage 5 Evaluation Summary (Receipts Without Overconfidence) ===")
-    print(f"Label source (Grounded): {g['label_source']}")
-    print(f"Label source (Baseline): {b['label_source']}")
+    print("\n=== Stage 5 Evaluation Summary ===")
+    if not_live:
+        print("!!! MOCK BACKEND: smoke test only. These numbers are not results. !!!")
+    print(f"Labels (Grounded): {g['label_source']}")
+    print(f"Labels (Baseline): {b['label_source']}")
     print(
-        f"{'Pipeline':<18} | {'Claims':>6} | {'Survival %':>10} | {'Brier':>7} | {'ECE':>7} | {'Mean Conf':>9}"
+        f"{'Arm':<16} | {'Claims':>6} | {'Survival':>8} | {'Human sup.':>10} | "
+        f"{'Brier':>7} | {'ECE':>7} | {'Val-human k':>11}"
     )
-    print("-" * 72)
-    print(
-        f"{'Grounded':<18} | {g['total_claims']:>6} | {g['survival_rate']*100:>9.1f}% | "
-        f"{g['brier_score']:>7.4f} | {g['ece']:>7.4f} | {g['mean_predicted_prob']:>9.4f}"
-    )
-    print(
-        f"{'Naive Baseline':<18} | {b['total_claims']:>6} | {b['survival_rate']*100:>9.1f}% | "
-        f"{b['brier_score']:>7.4f} | {b['ece']:>7.4f} | {b['mean_predicted_prob']:>9.4f}"
-    )
+    print("-" * 82)
+    for name, m in (("Grounded", g), ("Naive baseline", b)):
+        print(
+            f"{name:<16} | {m['total_claims']:>6} | {_fmt(m['survival_rate'], True):>8} | "
+            f"{_fmt(m['human_supported_rate'], True):>10} | {_fmt(m['brier_score']):>7} | "
+            f"{_fmt(m['ece']):>7} | {_fmt(m['validator_human_kappa']):>11}"
+        )
     print(f"\nSaved metrics JSON -> {metrics_path}")
-    print(f"Saved Reliability Diagram -> {report['reliability_curve_path']}")
+    if report["reliability_curve_path"]:
+        print(f"Saved reliability diagram -> {report['reliability_curve_path']}")
+    else:
+        print("No reliability diagram yet: label claims in the human_verdict column first.")
     return report
 
 
@@ -295,6 +328,11 @@ def main() -> None:
     )
     parser.add_argument("--mock", action="store_true", help="Force MockCTILLMClient.")
     parser.add_argument("--live", action="store_true", help="Require live API keys.")
+    parser.add_argument(
+        "--allow-mock",
+        action="store_true",
+        help="Let --mode eval run on mock bundles (smoke test; output is marked NOT a result).",
+    )
     args = parser.parse_args()
 
     llm = get_llm_backend(force_mock=args.mock, require_live=args.live)
@@ -319,6 +357,7 @@ def main() -> None:
             input_dir=args.input_dir,
             llm=llm,
             validator_kind=args.validator,
+            allow_mock=args.allow_mock,
         )
 
 
