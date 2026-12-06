@@ -156,9 +156,13 @@ class LiteLLMBackend:
 
     is_mock = False
 
-    def __init__(self, timeout: float = 60.0) -> None:
+    def __init__(self, timeout: float = 300.0) -> None:
         import litellm
 
+        # Newer models (e.g. claude-sonnet-5-5, GPT-5.x reasoning tiers) reject non-default
+        # sampling params such as temperature=0. Drop unsupported params instead of failing;
+        # those calls then run at the provider's default temperature (record this in the paper).
+        litellm.drop_params = True
         self._litellm = litellm
         self.timeout = timeout
 
@@ -179,6 +183,8 @@ class LiteLLMBackend:
             ],
             "temperature": temperature,
             "timeout": self.timeout,
+            # Retry transient rate-limit / overload errors instead of crashing a long run.
+            "num_retries": 3,
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
