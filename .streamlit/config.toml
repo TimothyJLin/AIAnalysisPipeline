@@ -9,5 +9,5 @@ gatherUsageStats = false
 base = "light"
 primaryColor = "#0f4c81"
 backgroundColor = "#eef6ff"
-secondaryBackgroundColor = "#e0efff"
-textColor = "#1a202c"
+secondaryBackgroundColor = "#dcecff"
+textColor = "#102a43"

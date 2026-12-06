@@ -66,32 +66,70 @@ st.set_page_config(
     layout="wide",
 )
 
-# Calm, readable defaults: narrower reading width, smaller headings, less chrome.
+# Cohesive Ice-Blue & Deep Navy theme: crisp white cards floating over #eef6ff canvas.
 st.markdown(
     """
     <style>
-    .block-container {max-width: 1180px; padding-top: 2.2rem; padding-bottom: 3rem;}
-    h1 {font-size: 1.7rem !important; font-weight: 700 !important;}
-    h2, h3 {font-weight: 650 !important;}
-    [data-testid="stMetricValue"] {font-size: 1.6rem;}
-    [data-testid="stMetricLabel"] p {font-size: 0.85rem; color: #64748b;}
-    [data-testid="stCaptionContainer"] {color: #64748b;}
-    [data-testid="stToolbar"] {visibility: hidden;}
+    .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+        background-color: #eef6ff;
+        color: #102a43;
+    }
+    [data-testid="stSidebar"] {
+        background-color: #dcecff;
+        border-right: 1px solid #bfdbfe;
+    }
+    .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 2rem;
+        max-width: 1320px;
+    }
+    h1 {
+        font-size: 1.7rem !important;
+        font-weight: 700 !important;
+        color: #102a43 !important;
+    }
+    h2, h3, h4 {
+        font-weight: 650 !important;
+        color: #102a43 !important;
+    }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        background-color: #ffffff;
+        border: 1px solid #c7ddf7 !important;
+        border-radius: 12px;
+        padding: 0.85rem 1.1rem;
+        box-shadow: 0 1px 3px rgba(15, 76, 129, 0.06);
+    }
+    [data-testid="stMetric"] {
+        background-color: #ffffff;
+        border: 1px solid #c7ddf7;
+        border-radius: 10px;
+        padding: 0.65rem 0.9rem;
+    }
+    [data-testid="stMetricValue"] {
+        font-size: 1.65rem;
+        color: #0f4c81;
+    }
+    [data-testid="stMetricLabel"] p,
+    [data-testid="stCaptionContainer"] {
+        color: #486581;
+    }
+    [data-testid="stExpander"] {
+        background-color: #f4f9ff;
+        border: 1px solid #c7ddf7;
+        border-radius: 10px;
+    }
+    [data-testid="stTabs"] [role="tablist"] {
+        border-bottom: 1px solid #bfdbfe;
+    }
+    [data-testid="stTabs"] button[aria-selected="true"] {
+        color: #0f4c81 !important;
+        border-bottom-color: #0f4c81 !important;
+    }
+    [data-testid="stToolbar"], #MainMenu, footer {
+        visibility: hidden;
+    }
     </style>
     """,
-    unsafe_allow_html=True,
-)
-
-st.markdown(
-    "<style>"
-    ".stApp, [data-testid='stAppViewContainer'], [data-testid='stHeader'] { background-color: #eef6ff; }"
-    "[data-testid='stSidebar'] { background-color: #e0efff; }"
-    ".block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1320px; }"
-    "[data-testid='stVerticalBlockBorderWrapper'] { background-color: #ffffff; border-radius: 12px; padding: 0.85rem 1.1rem; }"
-    "[data-testid='stMetricValue'] { font-size: 1.65rem; }"
-    "#MainMenu { visibility: hidden; }"
-    "footer { visibility: hidden; }"
-    "</style>",
     unsafe_allow_html=True,
 )
 
@@ -143,7 +181,7 @@ def highlight_quote_in_raw_text(raw_text: str, verbatim_quote: str) -> tuple[str
                 s, e = match.span()
                 highlighted = (
                     f"{html.escape(raw_text[:s])}"
-                    f"<mark style='background:#fef08a; padding:2px 4px; border-radius:3px; font-weight:600;'>"
+                    f"<mark style='background:#fef3c7; color:#102a43; border:1px solid #fde68a; padding:2px 4px; border-radius:3px; font-weight:600;'>"
                     f"{html.escape(raw_text[s:e])}</mark>"
                     f"{html.escape(raw_text[e:])}"
                 )
@@ -155,7 +193,7 @@ def highlight_quote_in_raw_text(raw_text: str, verbatim_quote: str) -> tuple[str
             if 0 <= s < e <= len(raw_text):
                 highlighted = (
                     f"{html.escape(raw_text[:s])}"
-                    f"<mark style='background:#fef08a; padding:2px 4px; border-radius:3px; font-weight:600;'>"
+                    f"<mark style='background:#fef3c7; color:#102a43; border:1px solid #fde68a; padding:2px 4px; border-radius:3px; font-weight:600;'>"
                     f"{html.escape(raw_text[s:e])}</mark>"
                     f"{html.escape(raw_text[e:])}"
                 )
@@ -168,13 +206,13 @@ def prob_badge_html(verdict: str, prob: float, det_pass: bool) -> str:
     """Return a single-line color-coded HTML pill badge for verdict and 0-100% score."""
     pct = int(round(prob * 100))
     if verdict == "SUPPORTED" and det_pass and prob >= config.SURVIVAL_PROB_THRESHOLD:
-        bg, fg, border = "#dcfce7", "#166534", "#86efac"
+        bg, fg, border = "#e6f7f1", "#0f5132", "#86efac"
         status_txt = "PASSED"
     elif verdict == "DISTORTED":
-        bg, fg, border = "#fef3c7", "#92400e", "#fcd34d"
+        bg, fg, border = "#fef5e7", "#8a4b08", "#f6c478"
         status_txt = "DISTORTED"
     else:
-        bg, fg, border = "#fee2e2", "#991b1b", "#fca5a5"
+        bg, fg, border = "#fdecec", "#8e1b1b", "#f5a3a3"
         status_txt = "REJECTED"
 
     return (
@@ -220,9 +258,9 @@ HUMAN_ATTRIBUTION_LABELS: dict[str, str] = {
 
 def _pill_html(
     text: str,
-    bg: str = "#f1f5f9",
-    fg: str = "#334155",
-    border: str = "#cbd5e1",
+    bg: str = "#e8f2ff",
+    fg: str = "#1e4079",
+    border: str = "#bfdbfe",
 ) -> str:
     """Compact inline metadata pill."""
     return (
@@ -236,7 +274,7 @@ def _render_flow_arrow(label: str = "") -> None:
     """Small, quiet connector between stage cards."""
     text = f" {html.escape(label)}" if label else ""
     st.markdown(
-        f"<div style='text-align:center; color:#94a3b8; font-size:0.85rem; margin:2px 0;'>&darr;{text}</div>",
+        f"<div style='text-align:center; color:#627d98; font-size:0.85rem; margin:2px 0;'>&darr;{text}</div>",
         unsafe_allow_html=True,
     )
 
@@ -245,17 +283,17 @@ def _render_pipeline_section_header(
     badge: str,
     title: str,
     description: str,
-    bg: str = "#f8fafc",
-    border: str = "#94a3b8",
+    bg: str = "#f4f9ff",
+    border: str = "#bfdbfe",
     accent: str = "#0f4c81",
     top_margin: str = "0",
 ) -> None:
     """Plain section heading with a one-line muted description."""
     st.markdown(
         f"<div style='margin-top:{top_margin}; margin-bottom:0.55rem; border-left:3px solid {accent}; padding-left:10px;'>"
-        f"<div style='font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#94a3b8;'>{html.escape(badge)}</div>"
-        f"<div style='font-size:1.1rem; font-weight:650; color:#0f172a;'>{html.escape(title)}</div>"
-        f"<div style='font-size:0.88rem; color:#64748b;'>{html.escape(description)}</div>"
+        f"<div style='font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#1d5fa7;'>{html.escape(badge)}</div>"
+        f"<div style='font-size:1.1rem; font-weight:650; color:#102a43;'>{html.escape(title)}</div>"
+        f"<div style='font-size:0.88rem; color:#486581;'>{html.escape(description)}</div>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -269,10 +307,10 @@ def _render_macro_banner(
 ) -> None:
     """Plain section heading (replaces the dark gradient banner)."""
     st.markdown(
-        f"<div style='margin-top:{top_margin}; margin-bottom:0.6rem; padding-bottom:6px; border-bottom:1px solid #e2e8f0;'>"
-        f"<div style='font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#94a3b8;'>{html.escape(part_badge)}</div>"
-        f"<div style='font-size:1.35rem; font-weight:700; color:#0f172a;'>{html.escape(title)}</div>"
-        f"<div style='font-size:0.92rem; color:#64748b;'>{html.escape(subtitle)}</div>"
+        f"<div style='margin-top:{top_margin}; margin-bottom:0.6rem; padding-bottom:6px; border-bottom:1px solid #bfdbfe;'>"
+        f"<div style='font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:#1d5fa7;'>{html.escape(part_badge)}</div>"
+        f"<div style='font-size:1.35rem; font-weight:700; color:#102a43;'>{html.escape(title)}</div>"
+        f"<div style='font-size:0.92rem; color:#486581;'>{html.escape(subtitle)}</div>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -291,14 +329,14 @@ def _render_stage_section_card(
     """Light stage card: thin accent bar, short header, scrollable body capped in height."""
     safe_body = re.sub(r"\n{2,}", "\n", body_html.replace("\r\n", "\n")).strip()
     card_html = (
-        f"<div style='background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid {accent}; "
+        f"<div style='background:#ffffff; border:1px solid #c7ddf7; border-left:4px solid {accent}; "
         f"border-radius:10px; margin:6px 0;'>"
         f"<div style='padding:12px 18px 6px 18px;'>"
         f"<span style='font-size:0.72rem; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; color:{accent};'>{html.escape(badge)}</span>"
-        f"<div style='font-size:1.08rem; font-weight:650; color:#0f172a;'>{html.escape(title)}</div>"
-        f"<div style='font-size:0.88rem; color:#64748b;'>{html.escape(description)}</div>"
+        f"<div style='font-size:1.08rem; font-weight:650; color:#102a43;'>{html.escape(title)}</div>"
+        f"<div style='font-size:0.88rem; color:#486581;'>{html.escape(description)}</div>"
         "</div>"
-        f"<div style='padding:4px 18px 14px 18px; font-size:0.94rem; line-height:1.55; color:#1e293b; "
+        f"<div style='padding:4px 18px 14px 18px; font-size:0.94rem; line-height:1.55; color:#243b53; "
         f"max-height:340px; overflow-y:auto;'>"
         f"{safe_body}</div>"
         "</div>"
@@ -886,8 +924,8 @@ with tab_walkthrough:
                 src_badge = f"{pretty_doc_ref(traced_chunk.doc_id)} · {traced_chunk.section_title}"
                 st.markdown(
                     f"<div style='margin-top:0; margin-bottom:0.5rem;'>"
-                    f"<span style='display:inline-block; background:#f1f5f9; color:#0f172a; "
-                    f"border:1px solid #cbd5e1; border-radius:999px; padding:3px 11px; "
+                    f"<span style='display:inline-block; background:#e8f2ff; color:#102a43; "
+                    f"border:1px solid #bfdbfe; border-radius:999px; padding:3px 11px; "
                     f"font-size:0.82rem; font-weight:500;'>📄 {html.escape(src_badge)}</span>"
                     f"</div>",
                     unsafe_allow_html=True,
@@ -911,8 +949,8 @@ with tab_walkthrough:
                         raw_disp = highlighted
                 raw_disp_safe = re.sub(r"\n{2,}", "\n", raw_disp.replace("\r\n", "\n")).replace("\n", "<br/>")
                 st.markdown(
-                    f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
-                    f"padding:10px 12px; font-size:0.82rem; line-height:1.45; color:#334155; max-height:280px; overflow-y:auto; margin-bottom:0.5rem;'>"
+                    f"<div style='background:#f4f9ff; border:1px solid #c7ddf7; border-radius:6px; "
+                    f"padding:10px 12px; font-size:0.82rem; line-height:1.45; color:#243b53; max-height:280px; overflow-y:auto; margin-bottom:0.5rem;'>"
                     f"{raw_disp_safe}</div>",
                     unsafe_allow_html=True,
                 )
@@ -983,15 +1021,15 @@ with tab_walkthrough:
                             pills = [_pill_html(cat_lbl)]
                             hedge_lbl = HUMAN_HEDGING_LABELS.get(claim.source_hedging)
                             if hedge_lbl:
-                                pills.append(_pill_html(hedge_lbl, bg="#eff6ff", fg="#1d4ed8", border="#bfdbfe"))
+                                pills.append(_pill_html(hedge_lbl, bg="#dbeafe", fg="#0f4c81", border="#93c5fd"))
                             if claim.mitre_id:
-                                pills.append(_pill_html(claim.mitre_id, bg="#f5f3ff", fg="#5b21b6", border="#ddd6fe"))
+                                pills.append(_pill_html(claim.mitre_id, bg="#e0e7ff", fg="#273c75", border="#a5b4fc"))
                             with st.container(border=True):
                                 st.markdown(
-                                    f"<div style='font-size:0.95rem; font-weight:450; color:#0f172a; line-height:1.5; margin-bottom:6px;'>"
+                                    f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
                                     f"{html.escape(_clean_text(claim.claim_text))}</div>"
                                     f"<div style='margin-bottom:6px;'>{''.join(pills)}</div>"
-                                    f"<div style='font-size:0.82rem; color:#475569; line-height:1.45;'>"
+                                    f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
                                     f"<em>Quote:</em> &ldquo;{html.escape(_clean_text(claim.primary_quote))}&rdquo;</div>",
                                     unsafe_allow_html=True,
                                 )
@@ -999,9 +1037,9 @@ with tab_walkthrough:
                     for claim in traced_claims[:3]:
                         det = g_det_map[claim.claim_id]
                         if det.deterministic_pass:
-                            gate_pill = _pill_html("✅ PASS", bg="#dcfce7", fg="#166534", border="#86efac")
+                            gate_pill = _pill_html("✅ PASS", bg="#e6f7f1", fg="#0f5132", border="#86efac")
                         else:
-                            gate_pill = _pill_html("❌ BLOCKED", bg="#fee2e2", fg="#991b1b", border="#fca5a5")
+                            gate_pill = _pill_html("❌ BLOCKED", bg="#fdecec", fg="#8e1b1b", border="#f5a3a3")
                         valid_cnt = det.valid_receipt_count or 1
                         total_cnt = det.total_receipt_count or 1
                         mitre_lbl = "MITRE: Valid" if det.mitre_valid else "MITRE: Invalid"
@@ -1016,7 +1054,7 @@ with tab_walkthrough:
                         with st.container(border=True):
                             st.markdown(
                                 f"<div style='margin-bottom:6px;'>{meta_pills}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#0f172a; line-height:1.5;'>"
+                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
                                 f"{html.escape(_clean_text(claim.claim_text))}</div>",
                                 unsafe_allow_html=True,
                             )
@@ -1024,21 +1062,21 @@ with tab_walkthrough:
                     for claim in traced_claims[:3]:
                         receipts = claim.all_receipts()
                         cat_lbl = HUMAN_CATEGORY_LABELS.get(claim.category, claim.category.replace("_", " ").title())
-                        header_pills = _pill_html(f"{len(receipts)} Receipt(s)", bg="#f0fdfa", fg="#0f766e", border="#99f6e4") + _pill_html(cat_lbl)
+                        header_pills = _pill_html(f"{len(receipts)} Receipt(s)", bg="#e0f2fe", fg="#0369a1", border="#7dd3fc") + _pill_html(cat_lbl)
                         rec_lines: list[str] = []
                         for r in receipts:
                             ref_txt = pretty_doc_ref(r.doc_id or claim.doc_id, r.chunk_id or claim.chunk_id, sep=" ")
                             attr_lbl = HUMAN_ATTRIBUTION_LABELS.get(r.source_attribution)
                             attr_pill = _pill_html(attr_lbl) if attr_lbl else ""
                             rec_lines.append(
-                                f"<li style='margin-top:5px; font-size:0.82rem; color:#475569; line-height:1.45;'>"
-                                f"<span style='color:#0f172a; font-weight:500;'>{html.escape(ref_txt)}</span> "
+                                f"<li style='margin-top:5px; font-size:0.82rem; color:#486581; line-height:1.45;'>"
+                                f"<span style='color:#102a43; font-weight:500;'>{html.escape(ref_txt)}</span> "
                                 f"{attr_pill}&ldquo;{html.escape(_clean_text(r.verbatim_quote))}&rdquo;</li>"
                             )
                         with st.container(border=True):
                             st.markdown(
                                 f"<div style='margin-bottom:6px;'>{header_pills}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#0f172a; line-height:1.5;'>"
+                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
                                 f"{html.escape(_clean_text(claim.claim_text))}</div>"
                                 f"<ul style='margin:6px 0 0 18px; padding:0;'>{''.join(rec_lines)}</ul>",
                                 unsafe_allow_html=True,
@@ -1051,9 +1089,9 @@ with tab_walkthrough:
                         with st.container(border=True):
                             st.markdown(
                                 f"<div style='margin-bottom:6px;'>{badge}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#0f172a; line-height:1.5; margin-bottom:6px;'>"
+                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
                                 f"{html.escape(_clean_text(claim.claim_text))}</div>"
-                                f"<div style='font-size:0.82rem; color:#475569; line-height:1.45;'>"
+                                f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
                                 f"<em>Validator note:</em> {html.escape(_clean_text(val.rationale))}</div>",
                                 unsafe_allow_html=True,
                             )
@@ -1072,15 +1110,15 @@ with tab_walkthrough:
                                 f"[{pretty_doc_ref(r.doc_id or c.doc_id, r.chunk_id or c.chunk_id)}]"
                                 for r in c.all_receipts()
                             )
-                            pills = [_pill_html(f"{pct}% confidence", bg="#dcfce7", fg="#166534", border="#86efac")]
+                            pills = [_pill_html(f"{pct}% confidence", bg="#e6f7f1", fg="#0f5132", border="#86efac")]
                             hedge_lbl = HUMAN_HEDGING_LABELS.get(c.source_hedging)
                             if hedge_lbl:
-                                pills.append(_pill_html(hedge_lbl, bg="#eff6ff", fg="#1d4ed8", border="#bfdbfe"))
+                                pills.append(_pill_html(hedge_lbl, bg="#dbeafe", fg="#0f4c81", border="#93c5fd"))
                             with st.container(border=True):
                                 st.markdown(
-                                    f"<div style='font-size:0.95rem; font-weight:450; color:#0f172a; line-height:1.5; margin-bottom:6px;'>"
+                                    f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
                                     f"{html.escape(_clean_text(c.claim_text))} "
-                                    f"<span style='color:#1d4ed8; font-weight:500;'>{html.escape(refs)}</span></div>"
+                                    f"<span style='color:#0f4c81; font-weight:500;'>{html.escape(refs)}</span></div>"
                                     f"<div>{''.join(pills)}</div>",
                                     unsafe_allow_html=True,
                                 )
@@ -1469,9 +1507,9 @@ with tab_inspector:
                                         r_chunk.raw_text, r.verbatim_quote
                                     )
                                     st.markdown(
-                                        f"<div style='background:#f8fafc; border-left:3px solid #0f4c81; "
-                                        f"padding:10px 12px; border-radius:4px; font-size:0.82rem; line-height:1.45; margin-bottom:8px;'>"
-                                        f"<strong>Source Excerpt ({html.escape(r_chunk.doc_id)} / {html.escape(r_chunk.chunk_id)}):</strong><br/>"
+                                        f"<div style='background:#f4f9ff; border-left:3px solid #0f4c81; "
+                                        f"padding:10px 12px; border-radius:4px; font-size:0.82rem; line-height:1.45; margin-bottom:8px; color:#243b53;'>"
+                                        f"<strong>Source Excerpt ({html.escape(pretty_doc_ref(r_chunk.doc_id, r_chunk.chunk_id))}):</strong><br/>"
                                         f"{highlighted_html}</div>",
                                         unsafe_allow_html=True,
                                     )
@@ -1615,8 +1653,8 @@ with tab_blind:
                 if not any_found:
                     st.warning("Verbatim quote did not match strongly inside source paragraph (likely fabricated or paraphrased).")
                 st.markdown(
-                    f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
-                    f"padding:12px 14px; line-height:1.55;'>"
+                    f"<div style='background:#f4f9ff; border:1px solid #c7ddf7; border-radius:6px; "
+                    f"padding:12px 14px; line-height:1.55; color:#243b53;'>"
                     f"<strong>Source Paragraph (Highlighted Receipt):</strong><br/>{highlighted_src}"
                     f"</div>",
                     unsafe_allow_html=True,

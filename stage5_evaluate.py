@@ -160,7 +160,7 @@ def plot_reliability_diagram(
     )
 
     ax_cal.plot([0, 1], [0, 1], "k--", linewidth=1.2, label="Perfect Calibration (y = x)")
-    palette = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd"]
+    palette = ["#0f4c81", "#c53030", "#0f766e", "#273c75"]
 
     for idx, (label, (y_true, y_prob)) in enumerate(series.items()):
         color = palette[idx % len(palette)]
@@ -232,14 +232,14 @@ def build_side_by_side_reliability_figure(
             "Naive Single-Prompt Baseline",
             baseline_y,
             baseline_probs,
-            "#d62728",
+            "#c53030",
         ),
         (
             ax_grd,
             "Grounded & Calibrated Validator",
             grounded_y,
             grounded_probs,
-            "#1f77b4",
+            "#0f4c81",
         ),
     ]
 
@@ -259,7 +259,7 @@ def build_side_by_side_reliability_figure(
             f"Brier: {brier:.4f}\nECE:   {ece:.4f}\nClaims: {len(y_arr)}",
             transform=ax.transAxes,
             fontsize=9.5,
-            bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor="#cbd5e1", alpha=0.92),
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor="#c7ddf7", alpha=0.92),
         )
         ax.set_title(title, fontsize=11.5, fontweight="bold")
         ax.set_xlabel("Mean Predicted Support Probability")
@@ -785,9 +785,9 @@ def build_three_way_calibration_figure(comparison: dict[str, Any]) -> plt.Figure
     ax.plot([0, 1], [0, 1], "k--", linewidth=1.2, label="Perfect Calibration (y = x)")
 
     specs = (
-        ("raw_llm_prob", "Raw LLM Confidence", "#dc2626", "s"),
-        ("zero_shot_nli_prob", "Zero-Shot Frozen NLI", "#d97706", "^"),
-        ("brier_calibrated_prob", "OOF Brier Calibrator", "#16a34a", "o"),
+        ("raw_llm_prob", "Raw LLM Confidence", "#c53030", "s"),
+        ("zero_shot_nli_prob", "Zero-Shot Frozen NLI", "#0284c7", "^"),
+        ("brier_calibrated_prob", "OOF Brier Calibrator", "#0f766e", "o"),
     )
     for key, short_name, color, marker in specs:
         est = comparison[key]

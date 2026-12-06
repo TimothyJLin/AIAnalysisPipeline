@@ -447,7 +447,7 @@ def format_paragraph_with_bold_quote(
             else:
                 snippet = full_text
             unmatched_html = (
-                f"<div style='color:#991b1b; font-size:0.86rem; margin-bottom:4px;'>"
+                f"<div style='color:#8e1b1b; font-size:0.86rem; margin-bottom:4px;'>"
                 f"<em>Claimed quote not found verbatim in paragraph:</em> "
                 f"<strong>&ldquo;{html.escape(quote_clean)}&rdquo;</strong></div>"
                 f"<div>{html.escape(snippet)}</div>"
@@ -460,7 +460,7 @@ def format_paragraph_with_bold_quote(
         ms, me = bold_span
         rendered = (
             f"{html.escape(candidate_para[:ms])}"
-            f"<strong style='background:#fef08a; color:#0f172a; padding:1px 4px; "
+            f"<strong style='background:#fef3c7; color:#102a43; border:1px solid #fde68a; padding:1px 4px; "
             f"border-radius:3px; font-weight:700;'>{html.escape(candidate_para[ms:me])}</strong>"
             f"{html.escape(candidate_para[me:])}"
         )
@@ -536,36 +536,36 @@ def build_comparison_table_html(
                 sep=" · ",
             )
             block_html = (
-                f"<div style='font-size:0.78rem; color:#64748b; margin-bottom:3px;'>{html.escape(src_tag)}</div>"
+                f"<div style='font-size:0.78rem; color:#486581; margin-bottom:3px;'>{html.escape(src_tag)}</div>"
                 f"<div>{para_html}</div>"
             )
             if para_html not in seen_blocks:
                 seen_blocks.add(para_html)
                 para_blocks.append(block_html)
 
-        source_cell_html = "<hr style='border:none; border-top:1px dashed #cbd5e1; margin:10px 0;'/>".join(para_blocks)
+        source_cell_html = "<hr style='border:none; border-top:1px dashed #bfdbfe; margin:10px 0;'/>".join(para_blocks)
         claim_clean = html.escape(re.sub(r"\s+", " ", claim.claim_text).strip())
 
         pct = int(round((val.calibrated_prob if val is not None else 0.0) * 100))
         if pct >= 70:
-            text_color, bar_color = "#166534", "#16a34a"
+            text_color, bar_color = "#0f5132", "#15803d"
         elif pct >= 40:
-            text_color, bar_color = "#92400e", "#d97706"
+            text_color, bar_color = "#8a4b08", "#c27803"
         else:
-            text_color, bar_color = "#991b1b", "#dc2626"
+            text_color, bar_color = "#8e1b1b", "#c53030"
 
         prob_cell_html = (
             f"<div style='font-weight:700; color:{text_color}; margin-bottom:6px;'>{pct}%</div>"
-            f"<div style='width:100%; height:8px; background:#e2e8f0; border-radius:999px; overflow:hidden;'>"
+            f"<div style='width:100%; height:8px; background:#dcecff; border-radius:999px; overflow:hidden;'>"
             f"<div style='width:{pct}%; height:100%; background:{bar_color};'></div>"
             f"</div>"
         )
         td_base_style = (
-            "vertical-align:top; padding:14px 16px; border-bottom:1px solid #e2e8f0; "
+            "vertical-align:top; padding:14px 16px; border-bottom:1px solid #dcecff; "
             "white-space:normal; overflow-wrap:break-word; word-break:break-word;"
         )
-        td_claim_style = f"{td_base_style} font-size:0.98rem; line-height:1.55; font-weight:500; color:#0f172a;"
-        td_source_style = f"{td_base_style} font-size:0.82rem; line-height:1.45; color:#334155;"
+        td_claim_style = f"{td_base_style} font-size:0.98rem; line-height:1.55; font-weight:500; color:#102a43;"
+        td_source_style = f"{td_base_style} font-size:0.82rem; line-height:1.45; color:#243b53;"
         td_prob_style = f"{td_base_style} font-size:0.95rem; line-height:1.5;"
         rows_html.append(
             f"<tr>"
@@ -576,16 +576,16 @@ def build_comparison_table_html(
         )
 
     if not rows_html:
-        empty_html = "<p style='color:#475569; font-style:italic; padding:12px;'>No claims available for comparison.</p>"
+        empty_html = "<p style='color:#486581; font-style:italic; padding:12px;'>No claims available for comparison.</p>"
         return empty_html, 0
 
     th_style = (
-        "position:sticky; top:0; background:#f1f5f9; color:#0f172a; font-weight:700; "
-        "text-align:left; padding:12px 16px; border-bottom:2px solid #cbd5e1; z-index:1; white-space:nowrap;"
+        "position:sticky; top:0; background:#e3f0ff; color:#102a43; font-weight:700; "
+        "text-align:left; padding:12px 16px; border-bottom:2px solid #93c5fd; z-index:1; white-space:nowrap;"
     )
     table_parts = [
-        "<div style='max-height:640px; overflow-y:auto; overflow-x:hidden; border:1px solid #cbd5e1; border-radius:8px; background:#ffffff; margin-bottom:10px;'>",
-        "<table style='width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.95rem; line-height:1.6; color:#1e293b; background:#ffffff;'>",
+        "<div style='max-height:640px; overflow-y:auto; overflow-x:hidden; border:1px solid #c7ddf7; border-radius:10px; background:#ffffff; margin-bottom:10px;'>",
+        "<table style='width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.95rem; line-height:1.6; color:#243b53; background:#ffffff;'>",
         "<colgroup><col style='width:38%;'/><col style='width:49%;'/><col style='width:13%;'/></colgroup>",
         f"<thead><tr><th style='{th_style}'>Claim</th><th style='{th_style}'>Source Receipt</th><th style='{th_style}'>Confidence</th></tr></thead>",
         "<tbody>",
