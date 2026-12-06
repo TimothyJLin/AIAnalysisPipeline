@@ -191,7 +191,7 @@ def _window_around_span(
     span: tuple[int, int],
     max_window_chars: int,
 ) -> str:
-    """Extract a readable sentence/word-bounded paragraph window containing ``span``."""
+    """Extract a concise 1-2 sentence (or word-bounded) window containing ``span``."""
     if len(full_text) <= max_window_chars:
         return full_text
 
@@ -202,30 +202,28 @@ def _window_around_span(
     if cover:
         lo, hi = cover[0], cover[-1]
         win_s, win_e = sent_spans[lo][0], sent_spans[hi][1]
-        if (win_e - win_s) <= max_window_chars + 250:
-            while lo > 0 or hi + 1 < len(sent_spans):
-                expanded = False
-                if lo > 0:
-                    cand_s = sent_spans[lo - 1][0]
-                    if len(full_text[cand_s:win_e].strip()) <= max_window_chars:
-                        lo -= 1
-                        win_s = cand_s
-                        expanded = True
+        if (win_e - win_s) <= max_window_chars + 60:
+            # Only pull in 1 short neighbor sentence if the quote itself fills the covering sentence.
+            if (win_e - win_s) < (e - s) + 25:
+                added = False
                 if hi + 1 < len(sent_spans):
-                    cand_e = sent_spans[hi + 1][1]
-                    if len(full_text[win_s:cand_e].strip()) <= max_window_chars:
+                    nxt_text = full_text[sent_spans[hi + 1][0] : sent_spans[hi + 1][1]].strip()
+                    if len(nxt_text) <= 140 and len(full_text[win_s : sent_spans[hi + 1][1]].strip()) <= max_window_chars:
                         hi += 1
-                        win_e = cand_e
-                        expanded = True
-                if not expanded:
-                    break
+                        win_e = sent_spans[hi][1]
+                        added = True
+                if not added and lo > 0:
+                    prev_text = full_text[sent_spans[lo - 1][0] : sent_spans[lo - 1][1]].strip()
+                    if len(prev_text) <= 140 and len(full_text[sent_spans[lo - 1][0] : win_e].strip()) <= max_window_chars:
+                        lo -= 1
+                        win_s = sent_spans[lo][0]
             snippet = full_text[win_s:win_e].strip()
             prefix = "… " if win_s > 0 else ""
             suffix = " …" if win_e < len(full_text) else ""
             return f"{prefix}{snippet}{suffix}"
 
-    # Fallback when a table-heavy block forms a single mega-sentence: keep 180 word-aligned chars around [s, e].
-    pad = 180
+    # Fallback for long run-on sentences or tables: keep 70 word-aligned chars around [s, e] without clipping [s, e].
+    pad = 70
     raw_start = max(0, s - pad)
     if raw_start > 0:
         space_after = full_text.find(" ", raw_start, s)
@@ -249,9 +247,9 @@ def _window_around_span(
 def format_paragraph_with_bold_quote(
     raw_text: str,
     verbatim_quote: str,
-    max_window_chars: int = 750,
+    max_window_chars: int = 340,
 ) -> tuple[str, bool]:
-    """Return HTML quoting the containing source paragraph with the verbatim quote bolded."""
+    """Return HTML quoting a compact source paragraph excerpt with the verbatim quote bolded."""
     quote_clean = re.sub(r"\s+", " ", (verbatim_quote or "")).strip()
     if not raw_text or not raw_text.strip():
         if quote_clean:
@@ -265,20 +263,19 @@ def format_paragraph_with_bold_quote(
     candidate_para = ""
     for i, line in enumerate(lines):
         matched_line = bool(pattern and re.search(pattern, line, flags=re.IGNORECASE))
-        if not matched_line and len(quote_clean) >= 8:
+        if not matched_line and len(quote_clean) >= 8 and len(line) >= int(len(quote_clean) * 0.85):
             matched_line = fuzz.partial_ratio(quote_clean.lower(), line.lower()) >= 88.0
         if not matched_line and len(quote_clean) < 8 and quote_clean:
             matched_line = quote_clean.lower() in line.lower()
         if matched_line:
-            if len(line) >= len(quote_clean) + 30:
+            if len(line) >= len(quote_clean) + 25:
                 candidate_para = line
             else:
-                parts: list[str] = []
-                if i > 0 and len(lines[i - 1]) <= 350:
-                    parts.append(lines[i - 1])
-                parts.append(line)
-                if i + 1 < len(lines) and len(lines[i + 1]) <= 350:
+                parts: list[str] = [line]
+                if i + 1 < len(lines) and len(lines[i + 1]) <= 140:
                     parts.append(lines[i + 1])
+                elif i > 0 and len(lines[i - 1]) <= 140:
+                    parts.insert(0, lines[i - 1])
                 candidate_para = " ".join(parts)
             span_in_cand = _find_quote_span_in_text(candidate_para, quote_clean, pattern)
             if span_in_cand is not None and len(candidate_para) > max_window_chars:
@@ -289,8 +286,8 @@ def format_paragraph_with_bold_quote(
         full_text = re.sub(r"\s+", " ", raw_text).strip()
         full_span = _find_quote_span_in_text(full_text, quote_clean, pattern)
         if full_span is None:
-            if len(full_text) > 450:
-                cut = full_text[:450].rsplit(" ", 1)[0].strip() or full_text[:450]
+            if len(full_text) > 260:
+                cut = full_text[:260].rsplit(" ", 1)[0].strip() or full_text[:260]
                 snippet = f"{cut}…"
             else:
                 snippet = full_text
