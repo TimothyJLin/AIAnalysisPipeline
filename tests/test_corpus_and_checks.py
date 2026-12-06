@@ -161,3 +161,33 @@ def test_html_parser_drops_related_posts(tmp_path: Path) -> None:
     text = " ".join(t for _, t in sections)
     assert "stolen credentials" in text
     assert "North Korea" not in text and "VOLTA" not in text and "Another actor" not in text
+
+
+def test_merge_small_chunks_keeps_text_and_respects_cap() -> None:
+    from stage0_ingest import merge_small_chunks
+
+    tiny = [("A", "x" * 100), ("A", "y" * 100), ("B", "z" * 100), ("C", "w" * 2000)]
+    merged = merge_small_chunks(tiny, min_chars=900, max_chars=2200)
+    joined = "".join(t.replace("\n", "") for _, t in merged)
+    assert joined == "x" * 100 + "y" * 100 + "z" * 100 + "w" * 2000  # nothing lost or reordered
+    assert all(len(t) <= 2200 for _, t in merged)
+    assert len(merged) < len(tiny)
+
+
+def test_pdf_reflow_rejoins_wrapped_lines_and_strips_link_markup() -> None:
+    from stage0_ingest import _reflow_pdf_paragraphs
+
+    paras = [
+        "The APT actors exploited CVE-2023-20198 to gain",
+        "access [T1190 <https://attack.mitre.org/versions/",
+        "v17/techniques/T1190/>] on Cisco devices. Any inbound flow should be treated as high-",
+        "risk if unexpected.",
+        "▪ Monitor for SSH on non-standard ports.",
+    ]
+    out = _reflow_pdf_paragraphs(paras)
+    assert out[0] == (
+        "The APT actors exploited CVE-2023-20198 to gain access [T1190] on Cisco devices. "
+        "Any inbound flow should be treated as high-risk if unexpected."
+    )
+    assert out[1].startswith("▪ Monitor")
+    assert "<https" not in " ".join(out)

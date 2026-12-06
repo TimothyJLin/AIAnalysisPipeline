@@ -43,6 +43,8 @@ MIN_QUOTE_CHARS = 15
 VALIDATOR_K_SAMPLES = 5
 SURVIVAL_PROB_THRESHOLD = 0.70
 MAX_CHUNK_CHARS = 2200
+# Chunks shorter than this are merged with the next one from the same document (stage 0).
+MIN_CHUNK_CHARS = 900
 ECE_NUM_BINS = 10
 
 # Extraction & Cross-Chunk Consolidation Limits

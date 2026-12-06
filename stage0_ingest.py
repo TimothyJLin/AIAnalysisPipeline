@@ -197,64 +197,134 @@ def parse_html_sections(html_path: Path) -> tuple[str, str, list[tuple[str, str]
     return doc_title, doc_preamble, chunked
 
 
+_URL_MARKUP_RE = re.compile(r"\s*<\s*(?:https?://|/)[^<>]*>")
+_PAGE_JUNK_RE = re.compile(
+    r"^(?:page\s*\d+(?:\s*of\s*\d+)?|\d{1,3}|tlp:\s*\w+|https?://\S+|\d{1,2}/\d{1,2}/\d{2,4},?\s.*)$",
+    re.IGNORECASE,
+)
+_BULLET_RE = re.compile(r"^[\u25aa\u2022\u25cf\u25e6\u2023\u2043\-\*]\s+")
+
+
+def _join_pdf_lines(lines: list[str]) -> list[str]:
+    """Join a PDF block's lines into paragraphs; bullets start a new paragraph.
+
+    A line ending in a hyphen is joined without a space (keeping the hyphen), so compound
+    words split across lines stay intact and quotes that cross a line break still match.
+    """
+    paras: list[str] = []
+    cur = ""
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if _BULLET_RE.match(line) and cur:
+            paras.append(cur)
+            cur = line
+        elif not cur:
+            cur = line
+        elif cur.endswith("-") and not cur.endswith(" -"):
+            cur += line
+        else:
+            cur += " " + line
+    if cur:
+        paras.append(cur)
+    return paras
+
+
 def parse_pdf_sections(pdf_path: Path) -> tuple[str, str, list[tuple[str, str]]]:
-    """Parse a PDF advisory using PyMuPDF character-weighted font-size heuristics."""
+    """Parse a PDF into sections using PyMuPDF text blocks.
+
+    * Paragraphs are rebuilt from blocks (not one line each), so sentences are not cut.
+    * A block counts as a heading only if it is short and set in a larger or bold font
+      (no capital-letter regex: that matched table cells, bullets and wrapped lines).
+    * Lines repeated on many pages (headers, footers, TLP marks, page numbers) and inline
+      link markup like <https://...> from printed web pages are removed.
+    """
     doc = pymupdf.open(pdf_path)
     try:
         char_size_counts: Counter[float] = Counter()
-        lines_extracted: list[tuple[float, str]] = []
+        page_blocks: list[list[tuple[float, bool, list[str]]]] = []
+        line_page_counts: Counter[str] = Counter()
 
         for page in doc:
-            page_dict = page.get_text("dict")
-            for block in page_dict.get("blocks", []):
+            blocks_here: list[tuple[float, bool, list[str]]] = []
+            seen_on_page: set[str] = set()
+            for block in page.get_text("dict").get("blocks", []):
                 if block.get("type", 0) != 0:
                     continue
+                lines: list[str] = []
+                max_size = 0.0
+                bold_chars = 0
+                all_chars = 0
                 for line in block.get("lines", []):
-                    line_parts: list[str] = []
-                    line_sizes: list[float] = []
+                    parts = [span.get("text", "") for span in line.get("spans", [])]
+                    text = _clean_whitespace("".join(parts))
+                    if not text:
+                        continue
+                    lines.append(text)
+                    key = text.lower()
+                    if len(key) <= 120 and key not in seen_on_page:
+                        seen_on_page.add(key)
+                        line_page_counts[key] += 1
                     for span in line.get("spans", []):
-                        txt = span.get("text", "").strip()
-                        if txt:
-                            line_parts.append(txt)
-                            sz = round(float(span.get("size", 10.0)), 1)
-                            line_sizes.append(sz)
-                            char_size_counts[sz] += len(txt)
-                    joined = _clean_whitespace(" ".join(line_parts))
-                    if joined and line_sizes:
-                        lines_extracted.append((max(line_sizes), joined))
+                        t = span.get("text", "").strip()
+                        if not t:
+                            continue
+                        sz = round(float(span.get("size", 10.0)), 1)
+                        char_size_counts[sz] += len(t)
+                        max_size = max(max_size, sz)
+                        all_chars += len(t)
+                        if (int(span.get("flags", 0)) & 16) or "bold" in str(span.get("font", "")).lower():
+                            bold_chars += len(t)
+                if lines:
+                    blocks_here.append((max_size, all_chars > 0 and bold_chars / all_chars > 0.8, lines))
+            page_blocks.append(blocks_here)
 
+        n_pages = max(1, len(page_blocks))
+        repeated = {k for k, c in line_page_counts.items() if n_pages >= 4 and c >= max(3, int(0.3 * n_pages))}
         body_size = char_size_counts.most_common(1)[0][0] if char_size_counts else 10.0
-        heading_threshold = body_size * 1.15
 
         doc_title = pdf_path.stem
         sections: list[tuple[str, list[str]]] = []
         current_title = "Overview"
         current_paras: list[str] = []
         preamble_parts: list[str] = []
+        title_set = False
 
-        for idx, (max_sz, text) in enumerate(lines_extracted):
-            is_heading = (
-                max_sz >= heading_threshold and len(text) <= 140
-            ) or bool(
-                re.match(r"^(?:\d+(?:\.\d+)*\.?\s+)?[A-Z][A-Za-z0-9\s,&/-]{3,80}$", text)
-                and len(text.split()) <= 10
-                and not text.endswith(".")
-            )
-
-            if idx == 0 and is_heading:
-                doc_title = text
-                preamble_parts.append(text)
-                continue
-
-            if is_heading:
-                if current_paras:
-                    sections.append((current_title, current_paras))
-                    current_paras = []
-                current_title = text
-            else:
-                if len(preamble_parts) < 2:
-                    preamble_parts.append(text)
-                current_paras.append(text)
+        for blocks_here in page_blocks:
+            for max_size, is_bold, lines in blocks_here:
+                kept = [ln for ln in lines if ln.lower() not in repeated and not _PAGE_JUNK_RE.match(ln.strip())]
+                if not kept:
+                    continue
+                block_text = _clean_whitespace(" ".join(kept))
+                is_heading = (
+                    len(kept) <= 2
+                    and len(block_text) <= 120
+                    and not block_text.endswith((".", ",", ";"))
+                    and not _BULLET_RE.match(block_text)
+                    and not re.search(r"[\u25aa\u2022\u25cf]", block_text)
+                    and not re.search(r"[.!?]\s", block_text)
+                    and not block_text[:1].islower()
+                    and (max_size >= body_size * 1.15 or (is_bold and len(block_text) <= 80))
+                )
+                if is_heading:
+                    if not title_set and max_size >= body_size * 1.3:
+                        doc_title = block_text
+                        title_set = True
+                        preamble_parts.append(block_text)
+                        continue
+                    if current_paras:
+                        sections.append((current_title, current_paras))
+                        current_paras = []
+                    current_title = block_text
+                    continue
+                for para in _join_pdf_lines(kept):
+                    para = _clean_whitespace(_URL_MARKUP_RE.sub("", para))
+                    if not para:
+                        continue
+                    if len(preamble_parts) < 3:
+                        preamble_parts.append(para)
+                    current_paras.append(para)
 
         if current_paras:
             sections.append((current_title, current_paras))
@@ -262,14 +332,70 @@ def parse_pdf_sections(pdf_path: Path) -> tuple[str, str, list[tuple[str, str]]]
         doc_preamble = " ".join(preamble_parts) if preamble_parts else doc_title
         chunked: list[tuple[str, str]] = []
         for sec_title, paras in sections:
-            chunked.extend(_split_long_section(sec_title, paras))
-
+            chunked.extend(_split_long_section(sec_title, _reflow_pdf_paragraphs(paras)))
         return doc_title, doc_preamble, chunked
     finally:
         doc.close()
 
 
+def _reflow_pdf_paragraphs(paras: list[str]) -> list[str]:
+    """Rejoin lines a PDF wrapped mid-sentence, and strip link markup that spans lines.
+
+    Printed web pages put each visual line in its own block. A line that does not end a
+    sentence and is followed by a line starting in lower case (or after a trailing hyphen)
+    is the same paragraph. Hyphens are kept ("high-" + "risk" -> "high-risk").
+    """
+    text = "\n".join(paras)
+    text = _URL_MARKUP_RE.sub("", text)
+    text = re.sub(r"-\n(?=[A-Za-z0-9])", "-", text)
+    out: list[str] = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        if out and not _BULLET_RE.match(line) and (
+            line[:1].islower() or line[:1] in "([" or not re.search(r"[.:;!?)\]\"']$", out[-1])
+        ):
+            out[-1] = f"{out[-1]} {line}"
+        else:
+            out.append(line)
+    return [_clean_whitespace(x) for x in out]
+
+
+def merge_small_chunks(
+    chunks: list[tuple[str, str]],
+    min_chars: int = config.MIN_CHUNK_CHARS,
+    max_chars: int = config.MAX_CHUNK_CHARS,
+) -> list[tuple[str, str]]:
+    """Merge consecutive small chunks of one document so each carries enough context.
+
+    A chunk shorter than min_chars absorbs the following chunk(s) while the result stays
+    within max_chars. Text is only concatenated, never rewritten, so quotes still match.
+    """
+    merged: list[tuple[str, str]] = []
+    for title, text in chunks:
+        if merged:
+            prev_title, prev_text = merged[-1]
+            if len(prev_text) < min_chars and len(prev_text) + len(text) + 1 <= max_chars:
+                new_title = prev_title if title == prev_title else f"{prev_title} / {title}"
+                merged[-1] = (new_title[:160], f"{prev_text}\n{text}")
+                continue
+        merged.append((title, text))
+    # a short trailing chunk joins its predecessor if it fits
+    if len(merged) >= 2 and len(merged[-1][1]) < min_chars:
+        (t1, x1), (t2, x2) = merged[-2], merged[-1]
+        if len(x1) + len(x2) + 1 <= max_chars:
+            merged[-2:] = [((t1 if t1 == t2 else f"{t1} / {t2}")[:160], f"{x1}\n{x2}")]
+    return merged
+
+
 def parse_any(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
+    """Parse any supported format, then merge undersized chunks."""
+    title, preamble, sections = _parse_any_raw(path)
+    return title, preamble, merge_small_chunks(sections)
+
+
+def _parse_any_raw(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
     """Dispatch to the right parser by file suffix."""
     suffix = path.suffix.lower()
     if suffix in {".html", ".htm"}:
