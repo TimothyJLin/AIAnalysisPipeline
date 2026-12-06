@@ -283,7 +283,12 @@ class LiteLLMBackend:
             "   - evidence_gaps_constraints: what the source says is NOT known, NOT observed or limited, "
             "e.g. 'initial access vectors remain unknown in most cases' -> claim: 'Initial access "
             "vectors for <actor> intrusions remain unknown in most cases' (unspecified). A stated gap is "
-            "a valid claim even inside defensive-guidance text.\n\n"
+            "a valid claim even inside defensive-guidance text.\n"
+            "7. Name the group exactly as raw_text names it. If the passage says 'Earth Estries', "
+            "'GhostEmperor', 'FamousSparrow' or 'RedMike', write that name in claim_text; never write "
+            "'Earth Estries (Salt Typhoon)' or swap in the target actor's name unless raw_text itself "
+            "makes that link. Still set the actor field to the Target Actor string exactly (it is used "
+            "for the code check); attribution labels are added later.\n\n"
             "Return JSON matching {\"claims\": [...]}. Each claim MUST have:\n"
             "- claim_id: string\n"
             "- actor: string\n"
@@ -369,6 +374,9 @@ class LiteLLMBackend:
             "- DISTORTED: Core fact is in the chunks, but scope was exaggerated, hedging was upgraded, "
             "or third-party reporting was attributed to authoring agencies.\n"
             "- UNSUPPORTED: Claimed fact, technique, or MITRE ID is absent or contradicted.\n"
+            "The 'actor' field is just the investigation's target. Judge claim_text against the chunks: "
+            "a claim that names the group the way the chunk does (e.g. a vendor's name for it) is fine, "
+            "but a claim_text that equates two group names the chunk does not link is DISTORTED.\n"
             "Return JSON: {\"verdict\": \"SUPPORTED|DISTORTED|UNSUPPORTED\", "
             "\"support_prob\": float_in_0_to_1, \"rationale\": \"short explanation\"}."
         )
@@ -432,26 +440,51 @@ class LiteLLMBackend:
 
     @staticmethod
     def _extract_support_logprob(resp: Any) -> float | None:
-        """Extract normalized probability for SUPPORTED token if logprobs are available."""
+        """P(SUPPORTED) from token logprobs at the position where the verdict VALUE starts.
+
+        The old version scanned every token from the start and stopped at the first one that looked
+        like SUP/DIS/UNS. Because "UNSUPPORTED" is often split into "UN" + "SUPPORTED", the "UN"
+        alternative was not counted as UNSUPPORTED and the next token ("SUPPORTED") was read as a
+        SUPPORTED vote, inflating support for rejected claims. Now: find the token right after
+        "verdict": " and map each alternative onto the label it begins (UN... -> UNSUPPORTED).
+        Returns None (caller falls back to the stated support_prob) if that position is not found.
+        """
+        labels = ("SUPPORTED", "DISTORTED", "UNSUPPORTED")
         try:
             logprobs_obj = getattr(resp.choices[0], "logprobs", None)
-            content_lp = getattr(logprobs_obj, "content", None) or []
-            for token_info in content_lp:
-                top_lps = getattr(token_info, "top_logprobs", None) or []
-                sup_p = 0.0
-                other_p = 0.0
-                for cand in top_lps:
-                    tok = str(getattr(cand, "token", "")).strip().upper()
-                    p = math.exp(float(getattr(cand, "logprob", -20.0)))
-                    if tok.startswith("SUP"):
-                        sup_p += p
-                    elif tok.startswith(("DIS", "UNS")):
-                        other_p += p
-                if sup_p + other_p > 0.05:
-                    return max(0.0, min(1.0, sup_p / (sup_p + other_p)))
+            content_lp = list(getattr(logprobs_obj, "content", None) or [])
+            if not content_lp:
+                return None
+            texts = [str(getattr(t, "token", "")) for t in content_lp]
+            key_re = re.compile(r'"verdict"\s*:\s*"?\s*$')
+            start = None
+            prefix = ""
+            for i, tok in enumerate(texts):
+                if key_re.search(prefix):
+                    # Skip tokens that are only the opening quote / whitespace.
+                    j = i
+                    while j < len(texts) and texts[j].strip().strip('"') == "":
+                        j += 1
+                    start = j
+                    break
+                prefix += tok
+            if start is None or start >= len(content_lp):
+                return None
+
+            mass = {lab: 0.0 for lab in labels}
+            for cand in getattr(content_lp[start], "top_logprobs", None) or []:
+                tok = str(getattr(cand, "token", "")).strip().strip('"').upper()
+                if not tok:
+                    continue
+                matches = [lab for lab in labels if lab.startswith(tok)]
+                if len(matches) == 1:
+                    mass[matches[0]] += math.exp(float(getattr(cand, "logprob", -20.0)))
+            total = sum(mass.values())
+            if total < 0.05:
+                return None
+            return max(0.0, min(1.0, mass["SUPPORTED"] / total))
         except Exception:
             return None
-        return None
 
     def synthesize_grounded_profile(
         self,
