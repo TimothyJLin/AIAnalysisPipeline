@@ -11,8 +11,7 @@ G09,intent,yes,Stolen data can let Chinese intelligence identify and track targe
 G10,capability,no,Has considerable success exploiting publicly known CVEs.,S01,they are having considerable success exploiting publicly known common vulnerabilities and exposures (CVEs),claude-opus-5.5,C.C,Y
 G11,capability,no,Zero-day exploitation has not been observed to date.,S01,Exploitation of zero-day vulnerabilities has not been observed to date.,claude-opus-5.5,C.C,Y
 G12,capability,yes,Will likely keep adapting tactics as new vulnerabilities appear.,S01,The APT actors will likely continue to adapt their tactics as new vulnerabilities are discovered,claude-opus-5.5,C.C.,Y
-G13,capability,no,Exploited Ivanti Connect Secure / Policy Secure CVE-2024-21887 (commonly chained after CVE-2023-46805).,CVE-2024-21887 - Ivanti Connect Secure and Ivanti Policy Secure web-component command injection
-vulnerability, commonly chained after CVE-2023-46805 (authentication bypass),claude-opus-5.5,C.C,Y
+G13,capability,no,Exploited Ivanti Connect Secure / Policy Secure CVE-2024-21887 (commonly chained after CVE-2023-46805).,CVE-2024-21887 - Ivanti Connect Secure and Ivanti Policy Secure web-component command injection vulnerability, commonly chained after CVE-2023-46805 (authentication bypass),claude-opus-5.5,C.C,Y
 G14,capability,no,Exploited Palo Alto PAN-OS GlobalProtect CVE-2024-3400.,S01,CVE-2024-3400 - Palo Alto Networks PAN-OS GlobalProtect arbitrary file creation leading to OS command,claude-opus-5.5,,
 G15,capability,no,"Exploited Cisco IOS XE CVE-2023-20273, commonly chained with CVE-2023-20198 for root code execution.",S01,commonly chained with CVE-2023-20198 for initial access to achieve code execution as root,claude-opus-5.5,,
 G16,capability,no,Exploited Cisco Smart Install CVE-2018-0171.,S01,CVE-2018-0171 - Cisco IOS and IOS XE smart install remote code execution vulnerability,claude-opus-5.5,,
