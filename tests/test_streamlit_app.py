@@ -36,19 +36,21 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Pipeline Walkthrough" in source
     assert "Test Prompt & Input Corpus Preview" in source
     assert "How the pipeline works" in source
-    assert "Pipeline vs. baseline" in source
+    assert "5 · Pipeline vs. Baseline" in source
+    assert "4 · Synthesize" in source
     assert "Merge similar claims" in source
-    assert "Raw Chunks" in source
-    assert "Chunks Skipped" in source
-    assert "Consolidated Claims" in source
+    assert "Tracing excerpt: " in source
+    assert "SOURCE PARAGRAPH" in source
+    assert "2.5 · Dedupe" in source
+    assert "capability chunks kept" in source
     assert "Attached SourceReceipts" in source
     assert "pretty_doc_ref" in source
     assert "View 2-sentence situating note" in source
     assert "All Categories" in source
     assert "Show top 20" in source
     assert "Side-by-Side Written Profiles" in source
-    assert "Baseline Brier (checker-graded)" in source
-    assert "Pipeline Brier (checker-graded)" in source
+    assert "Pipeline Brier (checker-graded)" not in source
+    assert "Baseline Brier (checker-graded)" not in source
     assert "FrozenNLICrossEncoderValidator" in source
     assert "nli_cross_encoder" in source
     assert "Receipt Cards (Recommended)" in source
@@ -63,14 +65,15 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "One stage at a time" not in source
     assert "All stages on one page" not in source
 
-    # Verify all 6 concrete stage options and absence of raw SVG diagram blocks
+    # Verify all stage options and absence of raw SVG diagram blocks
     for stage_box in (
         "Split into chunks",
         "Extract claims",
         "Code check",
         "Merge similar claims",
         "AI checker",
-        "Write the assessment & score it",
+        "Synthesize assessment",
+        "5 · Pipeline vs. Baseline",
     ):
         assert stage_box in source
     assert "<svg" not in source

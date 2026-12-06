@@ -786,44 +786,14 @@ with tab_walkthrough:
             "Follow one source paragraph through each step.",
         )
 
-        # 5-step Funnel Metrics
         total_chunks = walk_grounded.total_chunks or len(walk_grounded.chunks)
         skipped_chunks = walk_grounded.skipped_chunks
+        kept_chunks = max(0, total_chunks - skipped_chunks)
         raw_claims_n = walk_grounded.raw_claims_count or len(walk_grounded.claims)
+        post_s2_n = walk_grounded.post_stage2_claims_count or g_surv["deterministic_pass_count"]
         consolidated_n = walk_grounded.consolidated_claims_count or len(walk_grounded.claims)
-        fn1, fn2, fn3, fn4, fn5 = st.columns(5)
-        fn1.metric("Raw Chunks", total_chunks)
-        fn2.metric("Chunks Skipped", skipped_chunks, help="Boilerplate, disclaimers, mitigations, IoCs, other actors")
-        fn3.metric("Raw Claims (0-3/chunk)", raw_claims_n)
-        fn4.metric("Consolidated Claims", consolidated_n)
-        fn5.metric("Verified Surviving", g_surv["surviving_count"])
 
-        default_idx = _pick_default_trace_chunk_index(walk_grounded)
-        chunk_labels = [
-            f"{pretty_doc_ref(ch.doc_id, ch.chunk_id)} — {ch.section_title}" for ch in walk_grounded.chunks
-        ]
-        selected_chunk_idx = st.selectbox(
-            "Paragraph Example to Trace Through Each Pipeline Section",
-            options=list(range(len(walk_grounded.chunks))),
-            index=default_idx,
-            format_func=lambda i: chunk_labels[i],
-        )
-        traced_chunk = walk_grounded.chunks[selected_chunk_idx]
-        direct_claims = [
-            c
-            for c in walk_grounded.claims
-            if c.chunk_id == traced_chunk.chunk_id
-            or any(r.chunk_id == traced_chunk.chunk_id for r in c.all_receipts())
-        ]
-        is_skipped_chunk, skip_reason = is_non_capability_chunk(traced_chunk, walk_grounded.actor)
-        if direct_claims:
-            traced_claims = direct_claims
-        elif walk_grounded.claims:
-            traced_claims = [max(walk_grounded.claims, key=lambda c: len(c.all_receipts()))]
-        else:
-            traced_claims = []
-
-        # Compute Brier comparison early so Stage 5 cards & Final Output Comparisons share exact numbers
+        # Human-only Brier scores (never compute circular AI self-graded Brier)
         _walk_labels = load_human_eval_labels(config.HUMAN_EVAL_CSV_PATH)
         g_human_pairs = [
             (
@@ -841,63 +811,33 @@ with tab_walkthrough:
             for c in walk_baseline.claims
             if (walk_baseline.mode, c.claim_id) in _walk_labels
         ]
-
-        if g_human_pairs and b_human_pairs:
+        has_human_brier = bool(g_human_pairs and b_human_pairs)
+        if has_human_brier:
             gy_arr, gp_arr = zip(*g_human_pairs)
             by_arr, bp_arr = zip(*b_human_pairs)
-            g_brier_val = compute_brier_score(np.array(gy_arr, dtype=int), np.array(gp_arr, dtype=float))
-            b_brier_val = compute_brier_score(np.array(by_arr, dtype=int), np.array(bp_arr, dtype=float))
-            brier_basis = f"Scored against human labels ({len(g_human_pairs)} grounded, {len(b_human_pairs)} baseline)."
+            g_brier_val: float | None = compute_brier_score(np.array(gy_arr, dtype=int), np.array(gp_arr, dtype=float))
+            b_brier_val: float | None = compute_brier_score(np.array(by_arr, dtype=int), np.array(bp_arr, dtype=float))
         else:
-            gy_arr = np.array(
-                [
-                    1
-                    if (
-                        c.claim_id in g_val_map
-                        and g_val_map[c.claim_id].deterministic_pass
-                        and g_val_map[c.claim_id].verdict == "SUPPORTED"
-                    )
-                    else 0
-                    for c in walk_grounded.claims
-                ],
-                dtype=int,
-            )
-            gp_arr = np.array(
-                [
-                    g_val_map[c.claim_id].calibrated_prob if c.claim_id in g_val_map else 0.0
-                    for c in walk_grounded.claims
-                ],
-                dtype=float,
-            )
-            by_arr = np.array(
-                [
-                    1
-                    if (
-                        c.claim_id in b_val_map
-                        and b_val_map[c.claim_id].deterministic_pass
-                        and b_val_map[c.claim_id].verdict == "SUPPORTED"
-                    )
-                    else 0
-                    for c in walk_baseline.claims
-                ],
-                dtype=int,
-            )
-            bp_arr = np.array(
-                [walk_baseline.naive_probs.get(c.claim_id, 0.90) for c in walk_baseline.claims],
-                dtype=float,
-            )
-            g_brier_val = compute_brier_score(gy_arr, gp_arr)
-            b_brier_val = compute_brier_score(by_arr, bp_arr)
-            brier_basis = "Scored against Stage 2–3 audit verdicts (add human labels in Blind Human Annotation tab to score against human ground truth)."
+            g_brier_val = None
+            b_brier_val = None
 
-        stage_options = [
-            "0 · Chunks",
-            "1 · Extract",
-            "2 · Code check",
-            "2.5 · Merge",
-            "3 · AI checker",
-            "4–5 · Write & score",
-        ]
+        opt_s0 = f"0 · Chunks ({total_chunks})"
+        opt_s1 = f"1 · Extract ({raw_claims_n})"
+        opt_s2 = f"2 · Code check ({post_s2_n})"
+        opt_s25 = f"2.5 · Dedupe ({consolidated_n})"
+        opt_s3 = "3 · AI checker"
+        opt_s4 = f"4 · Synthesize ({g_surv['surviving_count']})"
+        opt_s5 = "5 · Pipeline vs. Baseline"
+        stage_options = [opt_s0, opt_s1, opt_s2, opt_s25, opt_s3, opt_s4, opt_s5]
+        stage_key_map = {
+            opt_s0: "s0",
+            opt_s1: "s1",
+            opt_s2: "s2",
+            opt_s25: "s25",
+            opt_s3: "s3",
+            opt_s4: "s4",
+            opt_s5: "s5",
+        }
         if hasattr(st, "segmented_control"):
             selected_stage = st.segmented_control(
                 "Pipeline Stage",
@@ -914,34 +854,43 @@ with tab_walkthrough:
                 horizontal=True,
                 label_visibility="collapsed",
             )
+        stage_key = stage_key_map[selected_stage]
 
         def _clean_text(text: str) -> str:
             return re.sub(r"\s+", " ", (text or "")).strip()
 
-        with st.container(border=True):
+        if stage_key != "s5":
+            default_idx = _pick_default_trace_chunk_index(walk_grounded)
+            chunk_labels = [
+                f"{pretty_doc_ref(ch.doc_id, ch.chunk_id)} — {ch.section_title}" for ch in walk_grounded.chunks
+            ]
+            selected_chunk_idx = st.selectbox(
+                "Tracing excerpt",
+                options=list(range(len(walk_grounded.chunks))),
+                index=default_idx,
+                format_func=lambda i: f"Tracing excerpt: {chunk_labels[i]}",
+                label_visibility="collapsed",
+            )
+            traced_chunk = walk_grounded.chunks[selected_chunk_idx]
+            direct_claims = [
+                c
+                for c in walk_grounded.claims
+                if c.chunk_id == traced_chunk.chunk_id
+                or any(r.chunk_id == traced_chunk.chunk_id for r in c.all_receipts())
+            ]
+            is_skipped_chunk, skip_reason = is_non_capability_chunk(traced_chunk, walk_grounded.actor)
+            if direct_claims:
+                traced_claims = direct_claims
+            elif walk_grounded.claims:
+                traced_claims = [max(walk_grounded.claims, key=lambda c: len(c.all_receipts()))]
+            else:
+                traced_claims = []
+
+            st.markdown("<div style='margin-top:0.5rem;'></div>", unsafe_allow_html=True)
             left_col, right_col = st.columns([1, 1.15], gap="large")
             with left_col:
-                src_badge = f"{pretty_doc_ref(traced_chunk.doc_id)} · {traced_chunk.section_title}"
-                st.markdown(
-                    f"<div style='margin-top:0; margin-bottom:0.5rem;'>"
-                    f"<span style='display:inline-block; background:#e8f2ff; color:#102a43; "
-                    f"border:1px solid #bfdbfe; border-radius:999px; padding:3px 11px; "
-                    f"font-size:0.82rem; font-weight:500;'>📄 {html.escape(src_badge)}</span>"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
-
                 raw_disp = html.escape(traced_chunk.raw_text)
-                if (
-                    direct_claims
-                    and selected_stage
-                    in (
-                        "1 · Extract",
-                        "2 · Code check",
-                        "2.5 · Merge",
-                        "3 · AI checker",
-                    )
-                ):
+                if direct_claims and stage_key != "s0":
                     highlighted, q_found = highlight_quote_in_raw_text(
                         traced_chunk.raw_text, direct_claims[0].primary_quote
                     )
@@ -949,15 +898,14 @@ with tab_walkthrough:
                         raw_disp = highlighted
                 raw_disp_safe = re.sub(r"\n{2,}", "\n", raw_disp.replace("\r\n", "\n")).replace("\n", "<br/>")
                 st.markdown(
-                    f"<div style='background:#f4f9ff; border:1px solid #c7ddf7; border-radius:6px; "
-                    f"padding:10px 12px; font-size:0.82rem; line-height:1.45; color:#243b53; max-height:280px; overflow-y:auto; margin-bottom:0.5rem;'>"
+                    f"<div style='background:#f8fafc; border-radius:10px; padding:16px 18px; "
+                    f"max-height:360px; overflow-y:auto; font-size:0.82rem; line-height:1.65; color:#1e293b; margin-bottom:0.5rem;'>"
+                    f"<div style='font-size:0.72rem; letter-spacing:0.06em; color:#64748b; font-weight:600; margin-bottom:8px;'>SOURCE PARAGRAPH</div>"
                     f"{raw_disp_safe}</div>",
                     unsafe_allow_html=True,
                 )
 
-                if selected_stage == "0 · Chunks":
-                    st.info(f"**2-Sentence Context Note:** {traced_chunk.situating_header}")
-                else:
+                if stage_key != "s0":
                     with st.expander("ℹ️ View 2-sentence situating note", expanded=False):
                         st.write(traced_chunk.situating_header)
 
@@ -970,51 +918,40 @@ with tab_walkthrough:
 
             with right_col:
                 stage_meta = {
-                    "0 · Chunks": (
-                        "Stage 0",
-                        "Split into chunks",
-                        "Each report is cut into paragraphs, with a short note on what each is about.",
-                    ),
-                    "1 · Extract": (
-                        "Stage 1",
-                        "Extract claims",
-                        "Skips irrelevant paragraphs; pulls up to 3 claims, each with an exact quote.",
-                    ),
-                    "2 · Code check": (
-                        "Stage 2",
-                        "Code check",
-                        "Checks verbatim quote match (>=92%), active MITRE ATT&CK ID, and actor match without AI.",
-                    ),
-                    "2.5 · Merge": (
-                        "Stage 2.5",
-                        "Merge similar claims",
-                        "Combines overlapping claims across chunks, keeping up to 3 verbatim receipts each.",
-                    ),
-                    "3 · AI checker": (
-                        "Stage 3",
-                        "AI checker",
-                        "A second model grades each claim in isolation against its cited receipts.",
-                    ),
-                    "4–5 · Write & score": (
-                        "Stage 4–5",
-                        "Write the assessment & score it",
-                        "Synthesizes only verified claims with inline citations and benchmarks Brier score.",
-                    ),
+                    "s0": ("Split into chunks", "Adds a 2-sentence context summary per paragraph"),
+                    "s1": ("Extract claims", "Skips irrelevant paragraphs; pulls up to 3 claims with exact quotes"),
+                    "s2": ("Code check", "Verifies verbatim quote (>=92%), active MITRE ID, and actor match"),
+                    "s25": ("Merge similar claims", "Deduplicates overlapping claims, keeping up to 3 receipts each"),
+                    "s3": ("AI checker", "Grades each claim in isolation against its cited receipts"),
+                    "s4": ("Synthesize assessment", "Writes verified claims into the 5-section profile with inline citations"),
                 }
-                b_lbl, t_lbl, d_lbl = stage_meta[selected_stage]
-                _render_pipeline_section_header(b_lbl, t_lbl, d_lbl, top_margin="0")
+                t_lbl, d_lbl = stage_meta[stage_key]
+                st.markdown(f"**{t_lbl}** &middot; *{d_lbl}*")
 
-                if selected_stage == "0 · Chunks":
-                    with st.container(border=True):
-                        st.markdown(f"- **Source:** {pretty_doc_ref(traced_chunk.doc_id, traced_chunk.chunk_id)}")
-                        st.markdown(f"- **Section:** {traced_chunk.section_title}")
-                        st.markdown(f"- **Characters:** {len(traced_chunk.raw_text)}")
-                elif selected_stage == "1 · Extract":
+                flat_card = (
+                    "background:#ffffff; border:1px solid #eef2f6; border-radius:10px; "
+                    "padding:12px 15px; margin-bottom:10px;"
+                )
+
+                if stage_key == "s0":
+                    st.markdown(
+                        f"<div style='{flat_card}'>"
+                        f"<div style='font-size:0.72rem; letter-spacing:0.06em; color:#64748b; font-weight:600; margin-bottom:6px;'>"
+                        f"2-SENTENCE CONTEXT NOTE</div>"
+                        f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.55; margin-bottom:8px;'>"
+                        f"{html.escape(_clean_text(traced_chunk.situating_header))}</div>"
+                        f"<div style='font-size:0.78rem; color:#64748b;'>"
+                        f"{len(traced_chunk.raw_text):,} chars &middot; {kept_chunks}/{total_chunks} capability chunks kept</div>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                elif stage_key == "s1":
                     if not direct_claims:
-                        with st.container(border=True):
-                            st.markdown(
-                                f"Returned `claims: []` ({skipped_chunks}/{total_chunks} non-capability chunks filtered)."
-                            )
+                        st.markdown(
+                            f"<div style='{flat_card} font-size:0.94rem; color:#486581;'>"
+                            f"Returned <code>claims: []</code> ({skipped_chunks}/{total_chunks} non-capability chunks filtered).</div>",
+                            unsafe_allow_html=True,
+                        )
                     else:
                         for claim in traced_claims[:3]:
                             cat_lbl = HUMAN_CATEGORY_LABELS.get(claim.category, claim.category.replace("_", " ").title())
@@ -1024,16 +961,17 @@ with tab_walkthrough:
                                 pills.append(_pill_html(hedge_lbl, bg="#dbeafe", fg="#0f4c81", border="#93c5fd"))
                             if claim.mitre_id:
                                 pills.append(_pill_html(claim.mitre_id, bg="#e0e7ff", fg="#273c75", border="#a5b4fc"))
-                            with st.container(border=True):
-                                st.markdown(
-                                    f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
-                                    f"{html.escape(_clean_text(claim.claim_text))}</div>"
-                                    f"<div style='margin-bottom:6px;'>{''.join(pills)}</div>"
-                                    f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
-                                    f"<em>Quote:</em> &ldquo;{html.escape(_clean_text(claim.primary_quote))}&rdquo;</div>",
-                                    unsafe_allow_html=True,
-                                )
-                elif selected_stage == "2 · Code check":
+                            st.markdown(
+                                f"<div style='{flat_card}'>"
+                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
+                                f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                                f"<div style='margin-bottom:6px;'>{''.join(pills)}</div>"
+                                f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
+                                f"<em>Quote:</em> &ldquo;{html.escape(_clean_text(claim.primary_quote))}&rdquo;</div>"
+                                f"</div>",
+                                unsafe_allow_html=True,
+                            )
+                elif stage_key == "s2":
                     for claim in traced_claims[:3]:
                         det = g_det_map[claim.claim_id]
                         if det.deterministic_pass:
@@ -1051,14 +989,15 @@ with tab_walkthrough:
                                 _pill_html(mitre_lbl),
                             ]
                         )
-                        with st.container(border=True):
-                            st.markdown(
-                                f"<div style='margin-bottom:6px;'>{meta_pills}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
-                                f"{html.escape(_clean_text(claim.claim_text))}</div>",
-                                unsafe_allow_html=True,
-                            )
-                elif selected_stage == "2.5 · Merge":
+                        st.markdown(
+                            f"<div style='{flat_card}'>"
+                            f"<div style='margin-bottom:6px;'>{meta_pills}</div>"
+                            f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
+                            f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                elif stage_key == "s25":
                     for claim in traced_claims[:3]:
                         receipts = claim.all_receipts()
                         cat_lbl = HUMAN_CATEGORY_LABELS.get(claim.category, claim.category.replace("_", " ").title())
@@ -1073,28 +1012,30 @@ with tab_walkthrough:
                                 f"<span style='color:#102a43; font-weight:500;'>{html.escape(ref_txt)}</span> "
                                 f"{attr_pill}&ldquo;{html.escape(_clean_text(r.verbatim_quote))}&rdquo;</li>"
                             )
-                        with st.container(border=True):
-                            st.markdown(
-                                f"<div style='margin-bottom:6px;'>{header_pills}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
-                                f"{html.escape(_clean_text(claim.claim_text))}</div>"
-                                f"<ul style='margin:6px 0 0 18px; padding:0;'>{''.join(rec_lines)}</ul>",
-                                unsafe_allow_html=True,
-                            )
-                elif selected_stage == "3 · AI checker":
+                        st.markdown(
+                            f"<div style='{flat_card}'>"
+                            f"<div style='margin-bottom:6px;'>{header_pills}</div>"
+                            f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5;'>"
+                            f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                            f"<ul style='margin:6px 0 0 18px; padding:0;'>{''.join(rec_lines)}</ul>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                elif stage_key == "s3":
                     for claim in traced_claims[:3]:
                         val = g_val_map[claim.claim_id]
                         det = g_det_map[claim.claim_id]
                         badge = prob_badge_html(val.verdict, val.calibrated_prob, det.deterministic_pass)
-                        with st.container(border=True):
-                            st.markdown(
-                                f"<div style='margin-bottom:6px;'>{badge}</div>"
-                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
-                                f"{html.escape(_clean_text(claim.claim_text))}</div>"
-                                f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
-                                f"<em>Validator note:</em> {html.escape(_clean_text(val.rationale))}</div>",
-                                unsafe_allow_html=True,
-                            )
+                        st.markdown(
+                            f"<div style='{flat_card}'>"
+                            f"<div style='margin-bottom:6px;'>{badge}</div>"
+                            f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
+                            f"{html.escape(_clean_text(claim.claim_text))}</div>"
+                            f"<div style='font-size:0.82rem; color:#486581; line-height:1.45;'>"
+                            f"<em>Validator note:</em> {html.escape(_clean_text(val.rationale))}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
                 else:
                     kept_here = [
                         (c, g_val_map[c.claim_id])
@@ -1114,145 +1055,162 @@ with tab_walkthrough:
                             hedge_lbl = HUMAN_HEDGING_LABELS.get(c.source_hedging)
                             if hedge_lbl:
                                 pills.append(_pill_html(hedge_lbl, bg="#dbeafe", fg="#0f4c81", border="#93c5fd"))
-                            with st.container(border=True):
-                                st.markdown(
-                                    f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
-                                    f"{html.escape(_clean_text(c.claim_text))} "
-                                    f"<span style='color:#0f4c81; font-weight:500;'>{html.escape(refs)}</span></div>"
-                                    f"<div>{''.join(pills)}</div>",
-                                    unsafe_allow_html=True,
-                                )
+                            st.markdown(
+                                f"<div style='{flat_card}'>"
+                                f"<div style='font-size:0.95rem; font-weight:450; color:#102a43; line-height:1.5; margin-bottom:6px;'>"
+                                f"{html.escape(_clean_text(c.claim_text))} "
+                                f"<span style='color:#0f4c81; font-weight:500;'>{html.escape(refs)}</span></div>"
+                                f"<div>{''.join(pills)}</div>"
+                                f"</div>",
+                                unsafe_allow_html=True,
+                            )
                     else:
-                        with st.container(border=True):
-                            st.write("No claims from this paragraph survived verification.")
-                    st.info(
-                        f"**Stage 5 Benchmark:** Grounded `{g_surv['surviving_count']}/{g_surv['total_claims']}` "
-                        f"vs. Baseline `{b_surv['surviving_count']}/{b_surv['total_claims']}` | "
-                        f"Brier `{g_brier_val:.4f}` vs. `{b_brier_val:.4f}`"
+                        st.markdown(
+                            f"<div style='{flat_card} font-size:0.94rem; color:#486581;'>"
+                            f"No claims from this paragraph survived verification.</div>",
+                            unsafe_allow_html=True,
+                        )
+                    st.caption(
+                        f"{g_surv['surviving_count']}/{g_surv['total_claims']} verified claims across the corpus enter "
+                        "the synthesized profile. Select `5 · Pipeline vs. Baseline` above for the full comparison."
                     )
-
-        _render_macro_banner(
-            "Part 3 · Outputs",
-            "Pipeline vs. baseline",
-            "The verified assessment next to a single-prompt one.",
-        )
-        c_kpi1, c_kpi2, c_kpi3, c_kpi4 = st.columns(4)
-        c_kpi1.metric(
-            "Grounded Survival",
-            f"{g_surv['surviving_count']}/{g_surv['total_claims']}",
-            delta=f"{g_surv['survival_rate'] * 100:.1f}% verified",
-        )
-        c_kpi2.metric(
-            "Baseline Survival",
-            f"{b_surv['surviving_count']}/{b_surv['total_claims']}",
-            delta=f"{b_surv['survival_rate'] * 100:.1f}% verified",
-        )
-        c_kpi3.metric(
-            "Pipeline Brier (checker-graded)",
-            f"{g_brier_val:.4f}",
-            delta=f"{g_brier_val - b_brier_val:+.4f} vs Baseline",
-            delta_color="inverse",
-        )
-        c_kpi4.metric("Baseline Brier (checker-graded)", f"{b_brier_val:.4f}")
-        mock_suffix = " Mock smoke-test run (add API keys in sidebar for live runs)." if walk_grounded.backend != "live" else ""
-        st.caption(
-            f"Checker-graded scores; label claims in Blind Human Annotation for human-verified Brier.{mock_suffix}"
-        )
-
-        comp_view = st.radio(
-            "Comparison View",
-            options=[
-                "Grounded Verified Claims",
-                "One-Shot Baseline Claims (Audit)",
-                "Side-by-Side Written Profiles",
-            ],
-            horizontal=True,
-            label_visibility="collapsed",
-        )
-
-        if comp_view in ("Grounded Verified Claims", "One-Shot Baseline Claims (Audit)"):
-            label_to_cat = {lbl: slug for slug, lbl in HUMAN_CATEGORY_LABELS.items()}
-            flt_col1, flt_col2 = st.columns([2, 1])
-            with flt_col1:
-                selected_cat_label = st.selectbox(
-                    "Category Filter",
-                    options=["All Categories", *HUMAN_CATEGORY_LABELS.values()],
-                    index=0,
-                    label_visibility="collapsed",
-                )
-            with flt_col2:
-                row_limit_choice = st.radio(
-                    "Row Limit",
-                    options=["Show top 20", "Show all"],
-                    index=0,
-                    horizontal=True,
-                    label_visibility="collapsed",
-                )
-            selected_cat_slug = label_to_cat.get(selected_cat_label)
-            max_rows_val = 20 if row_limit_choice == "Show top 20" else None
-
-            if comp_view == "Grounded Verified Claims":
-                total_matching = sum(
-                    1
-                    for c in walk_grounded.claims
-                    if (c.claim_id in g_val_map)
-                    and g_val_map[c.claim_id].deterministic_pass
-                    and g_val_map[c.claim_id].verdict == "SUPPORTED"
-                    and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
-                    and (selected_cat_slug is None or c.category == selected_cat_slug)
-                )
-                grounded_html, grounded_n = build_comparison_table_html(
-                    walk_grounded,
-                    only_surviving=True,
-                    category_filter=selected_cat_slug,
-                    max_rows=max_rows_val,
-                )
-                count_desc = (
-                    f"Showing {grounded_n} of {total_matching} verified claims"
-                    if grounded_n < total_matching
-                    else f"{grounded_n} verified claims"
-                )
-                with st.container(border=True):
-                    st.markdown(f"**Grounded & Calibrated Output** ({count_desc})")
-                    st.markdown(grounded_html, unsafe_allow_html=True)
-            else:
-                total_matching = sum(
-                    1
-                    for c in walk_baseline.claims
-                    if (selected_cat_slug is None or c.category == selected_cat_slug)
-                )
-                baseline_html, baseline_n = build_comparison_table_html(
-                    walk_baseline,
-                    only_surviving=False,
-                    category_filter=selected_cat_slug,
-                    max_rows=max_rows_val,
-                )
-                count_desc = (
-                    f"Showing {baseline_n} of {total_matching} claims"
-                    if baseline_n < total_matching
-                    else f"{baseline_n} claims"
-                )
-                with st.container(border=True):
-                    st.markdown(
-                        f"**One-Shot Baseline Output** ({count_desc} — "
-                        f"{b_surv['surviving_count']} verified, "
-                        f"{len(walk_baseline.claims) - b_surv['surviving_count']} exaggerated or unsupported)"
-                    )
-                    st.markdown(baseline_html, unsafe_allow_html=True)
         else:
-            p_left, p_right = st.columns(2, gap="large")
-            clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
-            with p_left:
-                with st.container(border=True):
-                    st.markdown("#### Grounded Capability Profile")
-                    st.markdown(clean_body)
-                    if receipts_appendix:
-                        with st.expander("Verified Source Receipts Appendix", expanded=False):
-                            st.markdown(receipts_appendix)
-            with p_right:
-                with st.container(border=True):
-                    st.markdown("#### One-Shot Baseline Summary")
-                    st.markdown(walk_baseline.profile_markdown)
+            st.markdown("<div style='margin-top:0.5rem;'></div>", unsafe_allow_html=True)
+            st.markdown("**Pipeline vs. Baseline** &middot; *The verified assessment next to a single-prompt one.*")
+            mock_suffix = " Mock smoke-test run (add API keys in sidebar for live runs)." if walk_grounded.backend != "live" else ""
+
+            if has_human_brier and g_brier_val is not None and b_brier_val is not None:
+                c_kpi1, c_kpi2, c_kpi3, c_kpi4 = st.columns(4)
+                c_kpi1.metric(
+                    "Grounded Survival",
+                    f"{g_surv['surviving_count']}/{g_surv['total_claims']}",
+                    delta=f"{g_surv['survival_rate'] * 100:.1f}% verified",
+                )
+                c_kpi2.metric(
+                    "Baseline Survival",
+                    f"{b_surv['surviving_count']}/{b_surv['total_claims']}",
+                    delta=f"{b_surv['survival_rate'] * 100:.1f}% verified",
+                )
+                c_kpi3.metric(
+                    "Grounded Human Brier",
+                    f"{g_brier_val:.4f}",
+                    delta=f"{g_brier_val - b_brier_val:+.4f} vs Baseline",
+                    delta_color="inverse",
+                )
+                c_kpi4.metric("Baseline Human Brier", f"{b_brier_val:.4f}")
+                st.caption(
+                    f"Human-verified Brier across {len(g_human_pairs)} grounded and {len(b_human_pairs)} baseline graded claims.{mock_suffix}"
+                )
+            else:
+                c_kpi1, c_kpi2 = st.columns(2)
+                c_kpi1.metric(
+                    "Grounded Survival",
+                    f"{g_surv['surviving_count']}/{g_surv['total_claims']}",
+                    delta=f"{g_surv['survival_rate'] * 100:.1f}% verified",
+                )
+                c_kpi2.metric(
+                    "Baseline Survival",
+                    f"{b_surv['surviving_count']}/{b_surv['total_claims']}",
+                    delta=f"{b_surv['survival_rate'] * 100:.1f}% verified",
+                )
+                st.caption(
+                    f"Human-verified Brier scores appear once claims from both arms are graded in Blind Human Annotation (self-graded AI Brier hidden to avoid circularity).{mock_suffix}"
+                )
+
+            comp_view = st.radio(
+                "Comparison View",
+                options=[
+                    "Grounded Verified Claims",
+                    "One-Shot Baseline Claims (Audit)",
+                    "Side-by-Side Written Profiles",
+                ],
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+
+            if comp_view in ("Grounded Verified Claims", "One-Shot Baseline Claims (Audit)"):
+                label_to_cat = {lbl: slug for slug, lbl in HUMAN_CATEGORY_LABELS.items()}
+                flt_col1, flt_col2 = st.columns([2, 1])
+                with flt_col1:
+                    selected_cat_label = st.selectbox(
+                        "Category Filter",
+                        options=["All Categories", *HUMAN_CATEGORY_LABELS.values()],
+                        index=0,
+                        label_visibility="collapsed",
+                    )
+                with flt_col2:
+                    row_limit_choice = st.radio(
+                        "Row Limit",
+                        options=["Show top 20", "Show all"],
+                        index=0,
+                        horizontal=True,
+                        label_visibility="collapsed",
+                    )
+                selected_cat_slug = label_to_cat.get(selected_cat_label)
+                max_rows_val = 20 if row_limit_choice == "Show top 20" else None
+
+                if comp_view == "Grounded Verified Claims":
+                    total_matching = sum(
+                        1
+                        for c in walk_grounded.claims
+                        if (c.claim_id in g_val_map)
+                        and g_val_map[c.claim_id].deterministic_pass
+                        and g_val_map[c.claim_id].verdict == "SUPPORTED"
+                        and g_val_map[c.claim_id].calibrated_prob >= config.SURVIVAL_PROB_THRESHOLD
+                        and (selected_cat_slug is None or c.category == selected_cat_slug)
+                    )
+                    grounded_html, grounded_n = build_comparison_table_html(
+                        walk_grounded,
+                        only_surviving=True,
+                        category_filter=selected_cat_slug,
+                        max_rows=max_rows_val,
+                    )
+                    count_desc = (
+                        f"Showing {grounded_n} of {total_matching} verified claims"
+                        if grounded_n < total_matching
+                        else f"{grounded_n} verified claims"
+                    )
+                    with st.container(border=True):
+                        st.markdown(f"**Grounded & Calibrated Output** ({count_desc})")
+                        st.markdown(grounded_html, unsafe_allow_html=True)
+                else:
+                    total_matching = sum(
+                        1
+                        for c in walk_baseline.claims
+                        if (selected_cat_slug is None or c.category == selected_cat_slug)
+                    )
+                    baseline_html, baseline_n = build_comparison_table_html(
+                        walk_baseline,
+                        only_surviving=False,
+                        category_filter=selected_cat_slug,
+                        max_rows=max_rows_val,
+                    )
+                    count_desc = (
+                        f"Showing {baseline_n} of {total_matching} claims"
+                        if baseline_n < total_matching
+                        else f"{baseline_n} claims"
+                    )
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**One-Shot Baseline Output** ({count_desc} — "
+                            f"{b_surv['surviving_count']} verified, "
+                            f"{len(walk_baseline.claims) - b_surv['surviving_count']} exaggerated or unsupported)"
+                        )
+                        st.markdown(baseline_html, unsafe_allow_html=True)
+            else:
+                p_left, p_right = st.columns(2, gap="large")
+                clean_body, receipts_appendix = strip_receipts_appendix(walk_grounded.profile_markdown)
+                with p_left:
+                    with st.container(border=True):
+                        st.markdown("#### Grounded Capability Profile")
+                        st.markdown(clean_body)
+                        if receipts_appendix:
+                            with st.expander("Verified Source Receipts Appendix", expanded=False):
+                                st.markdown(receipts_appendix)
+                with p_right:
+                    with st.container(border=True):
+                        st.markdown("#### One-Shot Baseline Summary")
+                        st.markdown(walk_baseline.profile_markdown)
 
 
 # ===========================================================================
