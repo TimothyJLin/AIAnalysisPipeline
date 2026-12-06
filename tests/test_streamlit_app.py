@@ -36,13 +36,16 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Pipeline Walkthrough" in source
     assert "Test Prompt & Input Corpus Preview" in source
     assert "How the pipeline works" in source
-    assert "5 · Pipeline vs. Baseline" in source
-    assert "4 · Synthesize" in source
+    assert "5 · Compare" in source
+    assert "4 · Report" in source
+    assert "2 · Check" in source
+    assert "3 · Verify" in source
     assert "Merge similar claims" in source
     assert "Tracing excerpt: " in source
     assert "SOURCE PARAGRAPH" in source
     assert "2.5 · Dedupe" in source
     assert "capability chunks kept" in source
+    assert "zero LLM rewriting" in source
     assert "Attached SourceReceipts" in source
     assert "pretty_doc_ref" in source
     assert "View 2-sentence situating note" in source
@@ -72,8 +75,8 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
         "Code check",
         "Merge similar claims",
         "AI checker",
-        "Synthesize assessment",
-        "5 · Pipeline vs. Baseline",
+        "Assemble report",
+        "5 · Compare",
     ):
         assert stage_box in source
     assert "<svg" not in source

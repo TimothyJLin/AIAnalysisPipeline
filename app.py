@@ -823,11 +823,11 @@ with tab_walkthrough:
 
         opt_s0 = f"0 · Chunks ({total_chunks})"
         opt_s1 = f"1 · Extract ({raw_claims_n})"
-        opt_s2 = f"2 · Code check ({post_s2_n})"
+        opt_s2 = f"2 · Check ({post_s2_n})"
         opt_s25 = f"2.5 · Dedupe ({consolidated_n})"
-        opt_s3 = "3 · AI checker"
-        opt_s4 = f"4 · Synthesize ({g_surv['surviving_count']})"
-        opt_s5 = "5 · Pipeline vs. Baseline"
+        opt_s3 = "3 · Verify"
+        opt_s4 = f"4 · Report ({g_surv['surviving_count']})"
+        opt_s5 = "5 · Compare"
         stage_options = [opt_s0, opt_s1, opt_s2, opt_s25, opt_s3, opt_s4, opt_s5]
         stage_key_map = {
             opt_s0: "s0",
@@ -923,7 +923,10 @@ with tab_walkthrough:
                     "s2": ("Code check", "Verifies verbatim quote (>=92%), active MITRE ID, and actor match"),
                     "s25": ("Merge similar claims", "Deduplicates overlapping claims, keeping up to 3 receipts each"),
                     "s3": ("AI checker", "Grades each claim in isolation against its cited receipts"),
-                    "s4": ("Synthesize assessment", "Writes verified claims into the 5-section profile with inline citations"),
+                    "s4": (
+                        "Assemble report",
+                        "Deterministically formats surviving verified claims by category with zero LLM rewriting",
+                    ),
                 }
                 t_lbl, d_lbl = stage_meta[stage_key]
                 st.markdown(f"**{t_lbl}** &middot; *{d_lbl}*")
@@ -1072,7 +1075,7 @@ with tab_walkthrough:
                         )
                     st.caption(
                         f"{g_surv['surviving_count']}/{g_surv['total_claims']} verified claims across the corpus enter "
-                        "the synthesized profile. Select `5 · Pipeline vs. Baseline` above for the full comparison."
+                        "the zero-rewrite report. Select `5 · Compare` above for the full comparison."
                     )
         else:
             st.markdown("<div style='margin-top:0.5rem;'></div>", unsafe_allow_html=True)
@@ -1280,7 +1283,7 @@ with tab_inspector:
                         validator = _make_stage3_validator(validator_choice, llm)
                         validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
-                        st.write("Stage 4: Writing 5-section Capability Assessment from surviving claims ONLY...")
+                        st.write("Stage 4: Deterministically assembling 6-section report by category (zero LLM rewriting)...")
                         surviving = filter_surviving_claims(claims, validations)
                         profile_md = synthesize_grounded_profile(
                             actor=actor_input,

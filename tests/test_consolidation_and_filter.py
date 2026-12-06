@@ -248,13 +248,17 @@ def test_stage3_catches_consolidation_scope_exaggeration_and_stage4_five_section
     for heading in (
         "## 1. Strategic Intent",
         "## 2. Initial Access & Exploitation",
-        "## 3. Operational Tradecraft & LOTL TTPs",
-        "## 4. Infrastructure & Operational Capacity Tier (RAND OC1–OC5)",
-        "## 5. Explicit Evidence Gaps & Unobserved Capabilities",
+        "## 3. Operational Tradecraft & TTPs",
+        "## 4. Infrastructure & Resources",
+        "## 5. Victimology & Targeting",
+        "## 6. Evidence Gaps & Constraints",
     ):
         assert heading in md
+    assert "_No verified claims met the survival threshold in this category._" in md
+    assert clean_claim.claim_text in md
     assert "[s01, s01__c1]" in md
     assert "[s06, s06__c2]" in md
+    assert "## Verified Source Receipts" in md
 
 
 def test_merge_modes_dedupe_keeps_original_wording_and_off_passes_through() -> None:
@@ -350,3 +354,65 @@ def test_stage1_blocks_front_matter_intake_forms_and_mitigation_stubs() -> None:
     assert len(extracted) == 1
     assert "Suggested configuration changes" not in extracted[0].claim_text
     assert "modified router ACLs" in extracted[0].claim_text
+
+
+def test_stage4_zero_rewrite_deterministic_assembly_never_calls_llm() -> None:
+    from schemas import ValidationResult
+
+    class _NoCallLLM:
+        def synthesize_grounded_profile(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise AssertionError("Stage 4 must assemble deterministically without LLM rewriting")
+
+    low_claim = AtomicClaim(
+        claim_id="c_low",
+        actor="Salt Typhoon",
+        category="operational_tradecraft_ttps",
+        claim_text="Salt Typhoon likely uses living-off-the-land binaries on compromised routers.",
+        source_hedging="likely",
+        mitre_id="T1070",
+        receipts=[SourceReceipt(doc_id="s08_trend", chunk_id="s08_trend__chunk_03", verbatim_quote="likely uses living-off-the-land")],
+    )
+    high_claim = AtomicClaim(
+        claim_id="c_high",
+        actor="Salt Typhoon",
+        category="operational_tradecraft_ttps",
+        claim_text="Salt Typhoon captured TACACS and RADIUS traffic across edge devices.",
+        source_hedging="confirmed_observed",
+        mitre_id="T1040",
+        receipts=[SourceReceipt(doc_id="s06_talos", chunk_id="s06_talos__chunk_02", verbatim_quote="captured TACACS and RADIUS")],
+    )
+    pairs = [
+        (
+            low_claim,
+            ValidationResult(
+                claim_id="c_low", deterministic_pass=True, verdict="SUPPORTED", calibrated_prob=0.78, rationale="supported"
+            ),
+        ),
+        (
+            high_claim,
+            ValidationResult(
+                claim_id="c_high", deterministic_pass=True, verdict="SUPPORTED", calibrated_prob=0.96, rationale="supported"
+            ),
+        ),
+    ]
+    det = {
+        "c_low": DeterministicCheckDetail(
+            claim_id="c_low", quote_partial_ratio=100.0, quote_pass=True, mitre_valid=True,
+            actor_alias_pass=True, deterministic_pass=True, vendor_name_only=True, reported_names=["earth estries"],
+        ),
+        "c_high": DeterministicCheckDetail(
+            claim_id="c_high", quote_partial_ratio=100.0, quote_pass=True, mitre_valid=True,
+            actor_alias_pass=True, deterministic_pass=True,
+        ),
+    }
+    meta = {"s08_trend": {"publisher": "Trend Micro", "names_used": "Earth Estries"}}
+
+    md_no_llm = synthesize_grounded_profile("Salt Typhoon", pairs, det_details=det, doc_meta=meta)
+    md_stub = synthesize_grounded_profile("Salt Typhoon", pairs, llm=_NoCallLLM(), det_details=det, doc_meta=meta)  # type: ignore[arg-type]
+    assert md_no_llm == md_stub
+    assert md_stub.index(high_claim.claim_text) < md_stub.index(low_claim.claim_text)
+    assert "Reported by Trend Micro under the name Earth Estries:" in md_stub
+    assert "(`T1040`)" in md_stub
+    assert "(hedging=confirmed_observed, p=0.96)" in md_stub
+    assert "[s06_talos, s06_talos__chunk_02]" in md_stub
+    assert "## Verified Source Receipts" in md_stub

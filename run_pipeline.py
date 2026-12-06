@@ -158,7 +158,7 @@ def run_grounded(
     validator = _select_validator(validator_kind, llm)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
-    print("[Stage 4] Filtering surviving claims and synthesizing 5-section Capability Assessment ...")
+    print("[Stage 4] Deterministically assembling 6-section Threat Capability Report from surviving claims (zero LLM rewriting) ...")
     surviving = filter_surviving_claims(claims, validations)
     profile_md = synthesize_grounded_profile(
         actor=actor,

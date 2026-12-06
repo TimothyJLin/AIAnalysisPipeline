@@ -1,4 +1,4 @@
-"""Stage 4: Grounded 5-section capability profile synthesizer and Naive Single-Prompt Baseline."""
+"""Stage 4: Deterministic 6-section capability report assembly and Naive Single-Prompt Baseline."""
 
 from __future__ import annotations
 
@@ -99,49 +99,72 @@ def build_receipts_table(
     return "\n".join(lines) + "\n"
 
 
+REPORT_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("strategic_intent", "## 1. Strategic Intent"),
+    ("initial_access_exploitation", "## 2. Initial Access & Exploitation"),
+    ("operational_tradecraft_ttps", "## 3. Operational Tradecraft & TTPs"),
+    ("infrastructure_resources", "## 4. Infrastructure & Resources"),
+    ("victimology_targeting", "## 5. Victimology & Targeting"),
+    ("evidence_gaps_constraints", "## 6. Evidence Gaps & Constraints"),
+)
+
+
 def synthesize_grounded_profile(
     actor: str,
     surviving_pairs: list[tuple[AtomicClaim, ValidationResult]],
-    llm: LLMBackend,
+    llm: LLMBackend | None = None,
     det_details: dict[str, DeterministicCheckDetail] | None = None,
     doc_meta: dict[str, dict[str, str]] | None = None,
 ) -> str:
-    """Synthesize a 5-section executive capability assessment ONLY from surviving claims."""
+    """Deterministically assemble a 6-section capability report from verified claims without LLM rewriting."""
+    _ = llm  # Preserved in signature for caller compatibility; zero LLM rewriting is performed.
     if not surviving_pairs:
         return (
-            f"# Threat Actor Capability Assessment: {actor}\n\n"
+            f"# Threat Actor Capability Report: {actor}\n\n"
             "No claims survived deterministic and isolated calibration filtering.\n"
         )
 
     det_details = det_details or {}
     labels: dict[str, str] = {}
-    for claim, _ in surviving_pairs:
+    by_cat: dict[str, list[tuple[AtomicClaim, ValidationResult]]] = defaultdict(list)
+    for claim, val in surviving_pairs:
         lab = vendor_label(claim, det_details.get(claim.claim_id), doc_meta)
         if lab:
             labels[claim.claim_id] = lab
+        by_cat[claim.category].append((claim, val))
 
-    payload = []
-    for claim, val in surviving_pairs:
-        item = {
-            "claim_id": claim.claim_id,
-            "category": claim.category,
-            "claim_text": claim.claim_text,
-            "source_hedging": claim.source_hedging,
-            "mitre_id": claim.mitre_id,
-            "doc_id": claim.doc_id,
-            "chunk_id": claim.chunk_id,
-            "calibrated_prob": val.calibrated_prob,
-            "verbatim_quote": claim.primary_quote,
-            "receipts": [r.model_dump() for r in claim.all_receipts()],
-        }
-        if claim.claim_id in labels:
-            item["attribution_label"] = labels[claim.claim_id]
-        payload.append(item)
-    profile_body = llm.synthesize_grounded_profile(
-        model=config.GENERATOR_MODEL,
-        actor=actor,
-        claims_payload=payload,
-    ).strip()
+    lines: list[str] = [
+        f"# Threat Actor Capability Report: {actor}",
+        "",
+        f"_Deterministic zero-rewrite report assembled from {len(surviving_pairs)} verified claims "
+        "(no post-verification LLM rewriting)._",
+        "",
+    ]
+    for cat_slug, heading in REPORT_SECTIONS:
+        lines.append(heading)
+        lines.append("")
+        cat_pairs = sorted(
+            by_cat.get(cat_slug, []),
+            key=lambda item: (-item[1].calibrated_prob, item[0].claim_id),
+        )
+        if not cat_pairs:
+            lines.append("_No verified claims met the survival threshold in this category._")
+        else:
+            for claim, val in cat_pairs:
+                claim_text = re.sub(r"\s+", " ", claim.claim_text).strip()
+                label_prefix = f"{labels[claim.claim_id]}: " if claim.claim_id in labels else ""
+                mitre_tag = f" (`{claim.mitre_id}`)" if claim.mitre_id else ""
+                receipts = claim.all_receipts()
+                receipt_refs = ", ".join(
+                    f"[{r.doc_id}, {r.chunk_id}]" for r in receipts
+                ) or f"[{claim.doc_id}, {claim.chunk_id}]"
+                lines.append(
+                    f"- {label_prefix}{claim_text}{mitre_tag} {receipt_refs} "
+                    f"*(hedging={claim.source_hedging}, p={val.calibrated_prob:.2f})*"
+                )
+        lines.append("")
+
+    profile_body = "\n".join(lines).strip()
     receipts_table = build_receipts_table(surviving_pairs, labels)
     return f"{profile_body}\n\n{receipts_table}"
 
