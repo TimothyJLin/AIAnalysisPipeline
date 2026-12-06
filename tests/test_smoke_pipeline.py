@@ -267,3 +267,45 @@ def test_end_to_end_pipeline_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     # Sanity-check single-class Brier helper
     assert compute_brier_score(np.array([1, 1]), np.array([0.9, 0.9])) < 0.02
     assert compute_ece(np.array([1, 0]), np.array([0.9, 0.1]), n_bins=5) < 0.15
+
+
+def test_stage0_stage1_checkpoint_reuse_and_mock_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import run_pipeline
+
+    artifacts_dir = tmp_path / "artifacts"
+    human_csv = tmp_path / "human_eval_template.csv"
+    stix_path = tmp_path / "mitre_enterprise.json"
+    monkeypatch.setattr(config, "ARTIFACTS_DIR", artifacts_dir)
+    monkeypatch.setattr(config, "HUMAN_EVAL_CSV_PATH", human_csv)
+    monkeypatch.setattr(config, "MITRE_STIX_PATH", stix_path)
+
+    llm = MockCTILLMClient()
+    fixtures = config.SYNTHETIC_FIXTURES_DIR
+    actor = "Volt Typhoon"
+
+    # First run creates Stage 0 & Stage 1 checkpoints
+    b1 = run_grounded(actor=actor, input_dir=fixtures, llm=llm)
+    s0_cache = artifacts_dir / "stage0_chunks_cache.json"
+    s1_cache = artifacts_dir / "stage1_raw_claims_cache.json"
+    assert s0_cache.exists()
+    assert s1_cache.exists()
+
+    # Second run with reuse_extractions=True must NOT invoke ingest_directory or extract_all_claims_with_stats
+    def _boom(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("Should have reused Stage 0/1 checkpoint!")
+
+    monkeypatch.setattr(run_pipeline, "ingest_directory", _boom)
+    monkeypatch.setattr(run_pipeline, "extract_all_claims_with_stats", _boom)
+
+    b2 = run_grounded(actor=actor, input_dir=fixtures, llm=llm, reuse_extractions=True)
+    assert len(b2.claims) == len(b1.claims)
+
+    # Baseline also reuses Stage 0 chunks checkpoint without calling ingest_directory
+    b_base = run_baseline(actor=actor, input_dir=fixtures, llm=llm, reuse_extractions=True)
+    assert len(b_base.chunks) == len(b1.chunks)
+
+    # Guard: mock checkpoints must never be reused when require_live=True
+    assert run_pipeline._load_stage0_cache(actor, fixtures, "mock", require_live=True) is None
+    assert run_pipeline._load_stage1_cache(actor, fixtures, "live", require_live=True) is None

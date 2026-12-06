@@ -268,7 +268,8 @@ class ZeroShotAPIValidator(BaseValidator):
     ) -> ValidationResult:
         if not chunks:
             return super().validate_consolidated_claim(chunks, claim, det_detail)
-        return self._validate_against_chunks(chunks, claim, det_detail)
+        capped_chunks = _cap_chunks_for_validator(chunks, claim, max_total_chars=6000)
+        return self._validate_against_chunks(capped_chunks, claim, det_detail)
 
 
 class OpenWeightValidator(BaseValidator):
@@ -375,7 +376,8 @@ class OpenWeightValidator(BaseValidator):
     ) -> ValidationResult:
         if not chunks:
             return super().validate_consolidated_claim(chunks, claim, det_detail)
-        return self._validate_against_chunks(chunks, claim, det_detail)
+        capped_chunks = _cap_chunks_for_validator(chunks, claim, max_total_chars=6000)
+        return self._validate_against_chunks(capped_chunks, claim, det_detail)
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +392,7 @@ CALIBRATION_FEATURE_NAMES: tuple[str, ...] = (
     "raw_llm_prob",
     "quote_fuzzy_score",
     "hedging_mismatch",
+    "corroborating_doc_count",
 )
 
 _NLI_MODEL_SINGLETON: dict[str, Any] = {}
@@ -605,14 +608,54 @@ def detect_hedging_mismatch(chunk_text: str, claim_text: str) -> float:
     return 0.0
 
 
-def _coerce_chunk_text(chunk_text: str | ContextualChunk | list[ContextualChunk]) -> str:
+def _normalize_chunk_entries(
+    chunk_text: str | ContextualChunk | list[ContextualChunk],
+) -> list[tuple[str, str, str]]:
+    """Normalize string / ContextualChunk / list[ContextualChunk] into (doc_id, chunk_id, text) entries."""
     if isinstance(chunk_text, str):
-        return chunk_text
+        return [("", "", chunk_text)]
     if isinstance(chunk_text, ContextualChunk):
-        return f"{chunk_text.situating_header}\n{chunk_text.raw_text}".strip()
-    return "\n\n".join(
-        f"{ch.situating_header}\n{ch.raw_text}".strip() for ch in chunk_text
-    )
+        return [(chunk_text.doc_id, chunk_text.chunk_id, f"{chunk_text.situating_header}\n{chunk_text.raw_text}".strip())]
+    entries = [
+        (ch.doc_id, ch.chunk_id, f"{ch.situating_header}\n{ch.raw_text}".strip())
+        for ch in chunk_text
+    ]
+    return entries or [("", "", "")]
+
+
+def _cap_chunks_for_validator(
+    chunks: list[ContextualChunk],
+    claim: AtomicClaim,
+    max_total_chars: int = 6000,
+) -> list[ContextualChunk]:
+    """Keep multi-chunk validator context bounded around receipt quotes if total raw_text exceeds limit."""
+    if not chunks or sum(len(ch.raw_text or "") for ch in chunks) <= max_total_chars:
+        return chunks
+    from stage4_synthesize import _find_quote_span_in_text, _window_around_span
+
+    quote_by_cid = {
+        r.chunk_id: r.verbatim_quote
+        for r in claim.all_receipts()
+        if r.chunk_id and r.verbatim_quote
+    }
+    per_chunk_budget = max(400, max_total_chars // len(chunks))
+    capped: list[ContextualChunk] = []
+    for ch in chunks:
+        raw = ch.raw_text or ""
+        if len(raw) <= per_chunk_budget:
+            capped.append(ch)
+            continue
+        q = re.sub(r"\s+", " ", (quote_by_cid.get(ch.chunk_id) or claim.primary_quote or "")).strip()
+        tokens = [re.escape(t) for t in q.split(" ") if t] if len(q) >= 8 else []
+        pattern = r"\s+".join(tokens)
+        span = _find_quote_span_in_text(raw, q, pattern) if q else None
+        if span is not None:
+            excerpt = _window_around_span(raw, span, per_chunk_budget)
+        else:
+            cut = raw[:per_chunk_budget].rsplit(" ", 1)[0].strip() or raw[:per_chunk_budget]
+            excerpt = f"{cut} …"
+        capped.append(ch.model_copy(update={"raw_text": excerpt}))
+    return capped
 
 
 def extract_calibration_features(
@@ -621,15 +664,20 @@ def extract_calibration_features(
     raw_llm_prob: float | None = None,
     nli_scorer: Callable[[str, str], tuple[float, float, float]] | None = None,
 ) -> np.ndarray:
-    """Extract 6 offline calibration features without calling any external LLM API."""
-    chunk_str = _coerce_chunk_text(chunk_text)
-    chunk_norm = re.sub(r"\s+", " ", chunk_str).strip()
+    """Extract 7 offline calibration features with per-receipt NLI pooling and corroboration."""
+    entries = _normalize_chunk_entries(chunk_text)
+    receipt_quotes: dict[str, str] = {}
 
     if isinstance(claim, AtomicClaim):
         claim_text = claim.claim_text
         quote = claim.primary_quote or claim.claim_text
         hedging = claim.source_hedging
         default_prob = _HEDGING_PRIOR_PROB.get(hedging, 0.85)
+        receipt_quotes = {
+            r.chunk_id: r.verbatim_quote
+            for r in claim.all_receipts()
+            if r.chunk_id and r.verbatim_quote
+        }
     elif isinstance(claim, dict):
         claim_text = str(claim.get("claim_text", ""))
         quote = str(claim.get("verbatim_quote") or claim_text)
@@ -646,20 +694,45 @@ def extract_calibration_features(
         default_prob = 0.85
 
     resolved_raw_prob = float(np.clip(default_prob if raw_llm_prob is None else raw_llm_prob, 0.0, 1.0))
+    hyp_norm = re.sub(r"\s+", " ", claim_text).strip()
 
-    nli_entailment, nli_contradiction, nli_neutral = score_nli_cross_encoder(
-        premise=chunk_norm,
-        hypothesis=re.sub(r"\s+", " ", claim_text).strip(),
-        nli_scorer=nli_scorer,
-    )
+    nli_scores: list[tuple[float, float, float]] = []
+    fuzzy_scores: list[float] = []
+    hedge_mismatches: list[float] = []
 
-    quote_norm = re.sub(r"\s+", " ", quote).strip()
-    if chunk_norm and quote_norm:
-        quote_fuzzy_score = float(fuzz.partial_ratio(quote_norm.lower(), chunk_norm.lower())) / 100.0
+    for doc_i, cid_i, raw_i in entries:
+        premise_norm = re.sub(r"\s+", " ", raw_i).strip()
+        nli_scores.append(
+            score_nli_cross_encoder(
+                premise=premise_norm,
+                hypothesis=hyp_norm,
+                nli_scorer=nli_scorer,
+            )
+        )
+        q_target = receipt_quotes.get(cid_i, quote)
+        q_norm = re.sub(r"\s+", " ", q_target).strip()
+        if premise_norm and q_norm:
+            fuzzy_scores.append(float(fuzz.partial_ratio(q_norm.lower(), premise_norm.lower())) / 100.0)
+        else:
+            fuzzy_scores.append(0.0)
+        hedge_mismatches.append(detect_hedging_mismatch(raw_i, claim_text))
+
+    best_idx = int(np.argmax([ent for ent, _, _ in nli_scores]))
+    nli_entailment = max(ent for ent, _, _ in nli_scores)
+    nli_contradiction = max(con for _, con, _ in nli_scores)
+    nli_neutral = nli_scores[best_idx][2]
+    quote_fuzzy_score = max(fuzzy_scores) if fuzzy_scores else 0.0
+    hedging_mismatch = max(hedge_mismatches) if hedge_mismatches else 0.0
+
+    if isinstance(chunk_text, list) and len(entries) >= 2:
+        supporting_docs = {
+            doc_i or cid_i or f"chunk_{idx}"
+            for idx, ((doc_i, cid_i, _), (ent_i, _, _)) in enumerate(zip(entries, nli_scores))
+            if ent_i >= 0.60
+        }
+        corroborating_doc_norm = min(len(supporting_docs), 3) / 3.0
     else:
-        quote_fuzzy_score = 0.0
-
-    hedging_mismatch = detect_hedging_mismatch(chunk_str, claim_text)
+        corroborating_doc_norm = (1.0 / 3.0) if (nli_entailment >= 0.60 or quote_fuzzy_score >= 0.85) else 0.0
 
     return np.array(
         [
@@ -669,6 +742,7 @@ def extract_calibration_features(
             resolved_raw_prob,
             float(np.clip(quote_fuzzy_score, 0.0, 1.0)),
             float(hedging_mismatch),
+            float(np.clip(corroborating_doc_norm, 0.0, 1.0)),
         ],
         dtype=float,
     )
@@ -678,15 +752,22 @@ def score_zero_shot_nli_and_deterministic(
     features: np.ndarray,
     det_detail: DeterministicCheckDetail | None = None,
 ) -> tuple[VerdictLiteral, float, str]:
-    """Sensible zero-shot default score combining NLI entailment and deterministic checks."""
-    feat = np.asarray(features, dtype=float).reshape(6)
-    entail, contra, _neutral, _raw_p, fuzzy_q, hedge_mis = feat
+    """Sensible zero-shot default score combining NLI entailment, deterministic checks, and corroboration."""
+    feat = np.asarray(features, dtype=float).ravel()
+    if feat.size < 6:
+        raise ValueError(f"Expected at least 6 calibration features, got {feat.size}.")
+    entail, contra, _neutral, _raw_p, fuzzy_q, hedge_mis = feat[:6]
+    corrob_norm = float(feat[6]) if feat.size >= 7 else (1.0 / 3.0)
+    corrob_docs = int(round(float(np.clip(corrob_norm, 0.0, 1.0)) * 3.0))
 
     if det_detail is not None and not det_detail.deterministic_pass:
         capped = round(min(0.04, 0.1 * entail), 4)
         return "UNSUPPORTED", capped, f"Deterministic verification failed ({det_detail.notes})."
 
-    combined = float(np.clip(0.75 * entail + 0.25 * fuzzy_q - 0.35 * contra - 0.35 * hedge_mis, 0.01, 0.99))
+    corrob_boost = 0.05 * (corrob_docs - 1) if (corrob_docs >= 2 and hedge_mis < 0.5) else 0.0
+    combined = float(
+        np.clip(0.75 * entail + 0.25 * fuzzy_q - 0.35 * contra - 0.35 * hedge_mis + corrob_boost, 0.01, 0.99)
+    )
 
     if hedge_mis >= 0.5:
         score = round(min(combined, 0.35), 4)
@@ -704,10 +785,11 @@ def score_zero_shot_nli_and_deterministic(
             f"Insufficient zero-shot NLI/deterministic support (entail={entail:.2f}, contra={contra:.2f}, fuzzy={fuzzy_q:.2f}).",
         )
 
+    corrob_note = f", corroborated across {corrob_docs} docs" if corrob_docs >= 2 else ""
     return (
         "SUPPORTED",
         round(combined, 4),
-        f"Zero-shot NLI entailment ({entail:.2f}) and deterministic quote score ({fuzzy_q:.2f}) support the claim.",
+        f"Zero-shot NLI entailment ({entail:.2f}) and deterministic quote score ({fuzzy_q:.2f}{corrob_note}) support the claim.",
     )
 
 
@@ -768,4 +850,5 @@ class FrozenNLICrossEncoderValidator(BaseValidator):
     ) -> ValidationResult:
         if not chunks:
             return super().validate_consolidated_claim(chunks, claim, det_detail)
-        return self._validate_against_chunks(chunks, claim, det_detail)
+        capped_chunks = _cap_chunks_for_validator(chunks, claim, max_total_chars=6000)
+        return self._validate_against_chunks(capped_chunks, claim, det_detail)

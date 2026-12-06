@@ -49,6 +49,8 @@ from stage4_5_final_check import run_final_check
 from stage5_evaluate import (
     build_side_by_side_reliability_figure,
     build_three_way_calibration_figure,
+    compare_brier_bootstrap_pvalue,
+    compute_bootstrap_ci,
     compute_brier_score,
     compute_cohen_kappa,
     compute_ece,
@@ -1785,6 +1787,17 @@ with tab_metrics:
         st.pyplot(fig, clear_figure=True)
         plt.close(fig)
 
+        g_ci = compute_bootstrap_ci(g_y, g_probs) if len(g_y) else None
+        b_ci = compute_bootstrap_ci(b_y, b_probs) if len(b_y) else None
+
+        def _fmt_ci(val: float, ci: dict[str, Any] | None, key: str) -> str:
+            if ci is None:
+                return "n/a"
+            lo, hi = ci.get(key, [None, None])
+            if lo is None or hi is None:
+                return f"{val:.4f}"
+            return f"{val:.4f} [{lo:.3f}, {hi:.3f}]"
+
         ablation_df = pd.DataFrame(
             [
                 {
@@ -1797,8 +1810,8 @@ with tab_metrics:
                     "UNSUPPORTED": b_surv["verdict_counts"]["UNSUPPORTED"],
                     "Mean Conf": round(float(np.mean(b_probs)) if len(b_probs) else 0.0, 4),
                     "Empirical Support": round(float(np.mean(b_y)) if len(b_y) else 0.0, 4),
-                    "Brier Score": round(b_brier, 4),
-                    "ECE": round(b_ece, 4),
+                    "Brier Score (95% CI)": _fmt_ci(b_brier, b_ci, "brier_ci95"),
+                    "ECE (95% CI)": _fmt_ci(b_ece, b_ci, "ece_ci95"),
                 },
                 {
                     "Pipeline": "Grounded & Calibrated Validator",
@@ -1810,12 +1823,19 @@ with tab_metrics:
                     "UNSUPPORTED": g_surv["verdict_counts"]["UNSUPPORTED"],
                     "Mean Conf": round(float(np.mean(g_probs)) if len(g_probs) else 0.0, 4),
                     "Empirical Support": round(float(np.mean(g_y)) if len(g_y) else 0.0, 4),
-                    "Brier Score": round(g_brier, 4),
-                    "ECE": round(g_ece, 4),
+                    "Brier Score (95% CI)": _fmt_ci(g_brier, g_ci, "brier_ci95"),
+                    "ECE (95% CI)": _fmt_ci(g_ece, g_ci, "ece_ci95"),
                 },
             ]
         )
         st.dataframe(ablation_df, use_container_width=True, hide_index=True)
+        if g_hum >= 5 and b_hum >= 5:
+            brier_cmp = compare_brier_bootstrap_pvalue(g_y, g_probs, b_y, b_probs)
+            st.caption(
+                f"Δ Brier (Grounded − Baseline): `{brier_cmp['delta_brier']:+.4f}` "
+                f"[95% CI `{brier_cmp['ci95_low']:+.4f}`, `{brier_cmp['ci95_high']:+.4f}`], "
+                f"bootstrap `p = {brier_cmp['p_value']:.4f}`"
+            )
 
         st.divider()
         st.subheader("Post-Hoc Out-of-Fold Brier Calibration (Frozen DeBERTa NLI + Deterministic Features)")
@@ -1866,13 +1886,18 @@ with tab_metrics:
                 st.pyplot(fig_three, clear_figure=True)
                 plt.close(fig_three)
             with cal_right:
+                def _fmt_est_ci(val: float, ci: list[Any] | None) -> str:
+                    if not ci or ci[0] is None or ci[1] is None:
+                        return f"{val:.4f}"
+                    return f"{val:.4f} [{float(ci[0]):.3f}, {float(ci[1]):.3f}]"
+
                 est_df = pd.DataFrame(
                     [
                         {
                             "Estimator": est["label"],
                             "Accuracy (@0.5)": round(float(est["accuracy"]), 4),
-                            "Brier Score": round(float(est["brier_score"]), 4),
-                            "ECE (5-bin)": round(float(est["ece"]), 4),
+                            "Brier Score (95% CI)": _fmt_est_ci(float(est["brier_score"]), est.get("brier_ci95")),
+                            "ECE (95% CI)": _fmt_est_ci(float(est["ece"]), est.get("ece_ci95")),
                         }
                         for est in (raw_est, nli_est, cal_est)
                     ]

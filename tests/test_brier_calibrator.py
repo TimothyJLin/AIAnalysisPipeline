@@ -15,9 +15,12 @@ from stage3_validate import (
     detect_hedging_mismatch,
     extract_calibration_features,
     score_nli_cross_encoder,
+    score_zero_shot_nli_and_deterministic,
 )
 from stage5_evaluate import (
     build_three_way_calibration_figure,
+    compare_brier_bootstrap_pvalue,
+    compute_bootstrap_ci,
     fit_predict_brier_calibrator,
 )
 
@@ -63,8 +66,10 @@ def test_extract_calibration_features_and_zero_shot_validator_offline(
     feats_faithful = extract_calibration_features(faithful_claim, chunk_text, raw_llm_prob=0.84)
     feats_distorted = extract_calibration_features(upgraded_claim, chunk_text, raw_llm_prob=0.95)
 
-    assert len(CALIBRATION_FEATURE_NAMES) == 6
-    assert feats_faithful.shape == (6,)
+    assert len(CALIBRATION_FEATURE_NAMES) == 7
+    assert CALIBRATION_FEATURE_NAMES[-1] == "corroborating_doc_count"
+    assert feats_faithful.shape == (7,)
+    assert feats_faithful[6] == pytest.approx(1.0 / 3.0, abs=1e-6)
     assert pytest.approx(float(np.sum(feats_faithful[:3])), abs=1e-6) == 1.0
     assert pytest.approx(float(np.sum(feats_distorted[:3])), abs=1e-6) == 1.0
 
@@ -214,3 +219,76 @@ def test_out_of_fold_zero_leakage_guarantee() -> None:
     res = fit_predict_brier_calibrator(X_noise, y_balanced, n_splits=5)
     # Out-of-fold predictions on pure noise cannot drop substantially below base-rate entropy (0.25)
     assert res["brier_calibrated_prob"]["brier_score"] >= 0.22
+
+
+def test_per_receipt_nli_pooling_and_corroboration_feature() -> None:
+    ch1 = ContextualChunk(
+        doc_id="s01_cisa",
+        chunk_id="s01_cisa__chunk_04",
+        section_title="Exploitation",
+        situating_header="CISA advisory.",
+        raw_text="Salt Typhoon exploited CVE-2023-20198 on Cisco IOS XE edge devices.",
+    )
+    ch2 = ContextualChunk(
+        doc_id="s06_talos",
+        chunk_id="s06_talos__chunk_02",
+        section_title="Targeting",
+        situating_header="Talos report.",
+        raw_text="Unrelated noisy boilerplate before the actual evidence. Private sector reporting notes suspected router tampering.",
+    )
+    claim = AtomicClaim(
+        claim_id="multi_1",
+        actor="Salt Typhoon",
+        category="initial_access_exploitation",
+        claim_text="Salt Typhoon exploited CVE-2023-20198 on Cisco IOS XE edge devices.",
+        source_hedging="confirmed_observed",
+        mitre_id="T1190",
+        receipts=[
+            SourceReceipt(doc_id="s01_cisa", chunk_id="s01_cisa__chunk_04", verbatim_quote="exploited CVE-2023-20198 on Cisco IOS XE"),
+            SourceReceipt(doc_id="s06_talos", chunk_id="s06_talos__chunk_02", verbatim_quote="suspected router tampering"),
+        ],
+    )
+
+    calls: list[str] = []
+
+    def _stub_nli(premise: str, hyp: str) -> tuple[float, float, float]:
+        calls.append(premise)
+        if "CVE-2023-20198" in premise:
+            return (0.91, 0.03, 0.06)
+        return (0.72, 0.14, 0.14)
+
+    feats = extract_calibration_features(claim, [ch1, ch2], raw_llm_prob=0.88, nli_scorer=_stub_nli)
+    # Scored each receipt chunk independently instead of concatenating
+    assert len(calls) == 2
+    assert feats.shape == (7,)
+    assert feats[0] == pytest.approx(0.91, abs=1e-6)  # max entailment across receipts
+    assert feats[1] == pytest.approx(0.14, abs=1e-6)  # max contradiction across receipts
+    assert feats[2] == pytest.approx(0.06, abs=1e-6)  # neutral from best-entailing chunk
+    assert feats[5] == 1.0  # hedging mismatch caught in ch2 ("suspected" vs confirmed)
+    assert feats[6] == pytest.approx(2.0 / 3.0, abs=1e-6)  # 2 supporting docs >= 0.60
+
+    # Score helper handles both 6-element legacy vectors and 7-element vectors with corroboration boost
+    v6, p6, _ = score_zero_shot_nli_and_deterministic(np.array([0.80, 0.05, 0.15, 0.85, 0.95, 0.0]))
+    v7, p7, _ = score_zero_shot_nli_and_deterministic(np.array([0.80, 0.05, 0.15, 0.85, 0.95, 0.0, 2.0 / 3.0]))
+    assert v6 == "SUPPORTED" and v7 == "SUPPORTED"
+    assert p7 > p6
+
+
+def test_bootstrap_ci_and_brier_comparison_pvalue() -> None:
+    y_a = np.array([1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0] * 3, dtype=float)
+    p_a = np.array([0.92, 0.88, 0.91, 0.10, 0.15, 0.89, 0.93, 0.12, 0.90, 0.08, 0.87, 0.14] * 3, dtype=float)
+    p_b = np.array([0.92, 0.88, 0.91, 0.92, 0.90, 0.89, 0.93, 0.88, 0.90, 0.95, 0.87, 0.91] * 3, dtype=float)
+
+    ci = compute_bootstrap_ci(y_a, p_a, n_boot=300, seed=42)
+    assert 0.0 <= ci["brier_ci95"][0] <= ci["brier_ci95"][1] <= 1.0
+    assert 0.0 <= ci["ece_ci95"][0] <= ci["ece_ci95"][1] <= 1.0
+    assert 0.0 <= ci["support_rate_ci95"][0] <= ci["support_rate_ci95"][1] <= 1.0
+
+    cmp_better = compare_brier_bootstrap_pvalue(y_a, p_a, y_a, p_b, n_boot=300, seed=42)
+    assert cmp_better["delta_brier"] < 0.0
+    assert cmp_better["ci95_high"] < 0.0
+    assert cmp_better["p_value"] < 0.05
+
+    cmp_same = compare_brier_bootstrap_pvalue(y_a, p_a, y_a, p_a, n_boot=300, seed=42)
+    assert abs(cmp_same["delta_brier"]) < 1e-6
+    assert cmp_same["p_value"] > 0.5

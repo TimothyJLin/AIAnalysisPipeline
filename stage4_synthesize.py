@@ -169,22 +169,57 @@ def synthesize_grounded_profile(
     return f"{profile_body}\n\n{receipts_table}"
 
 
+def _norm_doc_stem(doc_id: str) -> str:
+    cleaned = re.sub(r"\.(pdf|html?|txt|md)$", "", (doc_id or "").strip().lower())
+    return re.sub(r"[- ]+", "_", cleaned).strip("_")
+
+
+def _doc_id_matches(claim_doc: str, chunk_doc: str) -> bool:
+    """True if claim_doc matches chunk_doc exactly or by normalized stem/advisory code."""
+    c_norm = _norm_doc_stem(claim_doc)
+    k_norm = _norm_doc_stem(chunk_doc)
+    if not c_norm or not k_norm:
+        return False
+    if c_norm == k_norm:
+        return True
+    if len(c_norm) >= 4 and (k_norm.startswith(c_norm) or c_norm in k_norm):
+        return True
+    if len(k_norm) >= 4 and c_norm.startswith(k_norm):
+        return True
+    return False
+
+
 def _match_best_chunk(claim: AtomicClaim, chunks: list[ContextualChunk]) -> ContextualChunk | None:
-    """Match a baseline claim to the closest ContextualChunk for uniform Stage 2/3 grading."""
+    """Match a baseline claim to a chunk, prioritizing the claim's named doc_id first."""
     if not chunks:
         return None
     for ch in chunks:
         if ch.chunk_id == claim.chunk_id:
             return ch
+
     probe = claim.primary_quote or claim.claim_text
-    best_chunk = chunks[0]
-    best_score = -1.0
-    for ch in chunks:
-        score = float(fuzz.partial_ratio(probe.lower(), ch.raw_text.lower()))
-        if score > best_score:
-            best_score = score
-            best_chunk = ch
-    return best_chunk
+    first = claim.all_receipts()[0] if claim.all_receipts() else None
+    claim_doc = ((first.doc_id if first else "") or claim.doc_id or "").strip()
+
+    def _best_in(pool: list[ContextualChunk]) -> tuple[ContextualChunk, float]:
+        best_c = pool[0]
+        best_s = -1.0
+        for ch in pool:
+            score = float(fuzz.partial_ratio(probe.lower(), ch.raw_text.lower()))
+            if score > best_s:
+                best_s = score
+                best_c = ch
+        return best_c, best_s
+
+    if claim_doc:
+        same_doc = [ch for ch in chunks if _doc_id_matches(claim_doc, ch.doc_id)]
+        if same_doc:
+            best_same, score_same = _best_in(same_doc)
+            if score_same >= 65.0:
+                return best_same
+
+    best_any, _ = _best_in(chunks)
+    return best_any
 
 
 def _normalize_doc_id(doc_id: str, chunks: list[ContextualChunk]) -> str:

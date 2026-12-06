@@ -5,14 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
 import config
-from corpus import doc_attribution, doc_meta
+from corpus import corpus_files, doc_attribution, doc_meta
 from llm_client import LLMBackend, get_llm_backend, set_document_context
-from schemas import PipelineRunBundle, VerdictLiteral
+from schemas import AtomicClaim, ContextualChunk, PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text
 from stage1_extract import extract_all_claims_with_stats
 from stage2_deterministic import (
@@ -103,26 +103,165 @@ def _sync_human_eval_csv() -> None:
         export_human_eval_template(config.HUMAN_EVAL_CSV_PATH, bundles)
 
 
+def _stage0_cache_path() -> Path:
+    return config.ARTIFACTS_DIR / "stage0_chunks_cache.json"
+
+
+def _stage1_cache_path() -> Path:
+    return config.ARTIFACTS_DIR / "stage1_raw_claims_cache.json"
+
+
+def _corpus_signature(input_dir: Path) -> list[dict[str, Any]]:
+    sig: list[dict[str, Any]] = []
+    for p in sorted(corpus_files(input_dir), key=lambda f: f.name):
+        st = p.stat()
+        sig.append({"name": p.name, "mtime_ns": int(st.st_mtime_ns), "size": int(st.st_size)})
+    return sig
+
+
+def _checkpoint_matches(
+    payload: dict[str, Any],
+    actor: str,
+    input_dir: Path,
+    backend: str,
+    require_live: bool,
+    sig: list[dict[str, Any]],
+) -> bool:
+    cached_backend = str(payload.get("backend", ""))
+    if (backend == "live" or require_live) and cached_backend != "live":
+        return False
+    if cached_backend != backend:
+        return False
+    if payload.get("actor") != actor:
+        return False
+    if payload.get("corpus_dir") != str(input_dir.resolve()):
+        return False
+    if payload.get("files") != sig:
+        return False
+    return True
+
+
+def _save_stage0_cache(
+    actor: str,
+    input_dir: Path,
+    backend: str,
+    chunks: list[ContextualChunk],
+) -> Path:
+    config.ensure_directories()
+    path = _stage0_cache_path()
+    payload = {
+        "actor": actor,
+        "corpus_dir": str(input_dir.resolve()),
+        "backend": backend,
+        "files": _corpus_signature(input_dir),
+        "chunks": [c.model_dump() for c in chunks],
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
+
+
+def _load_stage0_cache(
+    actor: str,
+    input_dir: Path,
+    backend: str,
+    require_live: bool = False,
+) -> list[ContextualChunk] | None:
+    path = _stage0_cache_path()
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        sig = _corpus_signature(input_dir)
+    except Exception:
+        return None
+    if not _checkpoint_matches(payload, actor, input_dir, backend, require_live, sig):
+        return None
+    return [ContextualChunk.model_validate(item) for item in payload.get("chunks", [])]
+
+
+def _save_stage1_cache(
+    actor: str,
+    input_dir: Path,
+    backend: str,
+    raw_claims: list[AtomicClaim],
+    extract_stats: dict[str, int],
+) -> Path:
+    config.ensure_directories()
+    path = _stage1_cache_path()
+    payload = {
+        "actor": actor,
+        "corpus_dir": str(input_dir.resolve()),
+        "backend": backend,
+        "generator_model": config.GENERATOR_MODEL,
+        "files": _corpus_signature(input_dir),
+        "extract_stats": extract_stats,
+        "raw_claims": [c.model_dump() for c in raw_claims],
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return path
+
+
+def _load_stage1_cache(
+    actor: str,
+    input_dir: Path,
+    backend: str,
+    require_live: bool = False,
+) -> tuple[list[AtomicClaim], dict[str, int]] | None:
+    path = _stage1_cache_path()
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        sig = _corpus_signature(input_dir)
+    except Exception:
+        return None
+    if not _checkpoint_matches(payload, actor, input_dir, backend, require_live, sig):
+        return None
+    if payload.get("generator_model") != config.GENERATOR_MODEL:
+        return None
+    claims = [AtomicClaim.model_validate(item) for item in payload.get("raw_claims", [])]
+    stats = {str(k): int(v) for k, v in (payload.get("extract_stats") or {}).items()}
+    return claims, stats
+
+
 def run_grounded(
     actor: str,
     input_dir: Path,
     llm: LLMBackend,
     validator_kind: Literal["api", "openweight"] = "api",
+    reuse_extractions: bool = False,
+    require_live: bool = False,
 ) -> PipelineRunBundle:
     """Execute Stages 0 -> 1 -> 2 -> 3 -> 4 for the Grounded Receipts pipeline."""
     config.ensure_directories()
     set_document_context(doc_meta(input_dir))
-    print(f"[Stage 0] Ingesting advisories from {input_dir} ...")
-    chunks = ingest_directory(input_dir, llm)
-    chunks_by_id = {ch.chunk_id: ch for ch in chunks}
-    print(f"  -> Produced {len(chunks)} ContextualChunks.")
+    backend = "mock" if llm.is_mock else "live"
 
-    print(f"[Stage 1] Extracting analytical capability claims for '{actor}' ({config.GENERATOR_MODEL}) ...")
-    raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor, llm=llm)
-    print(
-        f"  -> Skipped {extract_stats['skipped_chunks']}/{extract_stats['total_chunks']} non-capability chunks; "
-        f"extracted {len(raw_claims)} raw claims."
-    )
+    chunks = _load_stage0_cache(actor, input_dir, backend, require_live=require_live) if reuse_extractions else None
+    if chunks is not None:
+        print(f"[Stage 0] Reusing {len(chunks)} ContextualChunks from {_stage0_cache_path().name}.")
+    else:
+        print(f"[Stage 0] Ingesting advisories from {input_dir} ...")
+        chunks = ingest_directory(input_dir, llm)
+        _save_stage0_cache(actor, input_dir, backend, chunks)
+        print(f"  -> Produced {len(chunks)} ContextualChunks.")
+    chunks_by_id = {ch.chunk_id: ch for ch in chunks}
+
+    cached_s1 = _load_stage1_cache(actor, input_dir, backend, require_live=require_live) if reuse_extractions else None
+    if cached_s1 is not None:
+        raw_claims, extract_stats = cached_s1
+        print(
+            f"[Stage 1] Reusing {len(raw_claims)} raw claims from {_stage1_cache_path().name} "
+            f"(skipped {extract_stats.get('skipped_chunks', 0)}/{extract_stats.get('total_chunks', len(chunks))})."
+        )
+    else:
+        print(f"[Stage 1] Extracting analytical capability claims for '{actor}' ({config.GENERATOR_MODEL}) ...")
+        raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor, llm=llm)
+        _save_stage1_cache(actor, input_dir, backend, raw_claims, extract_stats)
+        print(
+            f"  -> Skipped {extract_stats['skipped_chunks']}/{extract_stats['total_chunks']} non-capability chunks; "
+            f"extracted {len(raw_claims)} raw claims."
+        )
 
     print("[Stage 2] Auditing every SourceReceipt (quote >=92%, MITRE STIX, actor check) ...")
     mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
@@ -220,13 +359,21 @@ def run_baseline(
     input_dir: Path,
     llm: LLMBackend,
     validator_kind: Literal["api", "openweight"] = "api",
+    reuse_extractions: bool = False,
+    require_live: bool = False,
 ) -> PipelineRunBundle:
     """Execute the Naive Single-Prompt Baseline and audit decomposed claims via Stages 2-3."""
     config.ensure_directories()
     set_document_context(doc_meta(input_dir))
+    backend = "mock" if llm.is_mock else "live"
     print(f"[Baseline] Reading raw advisories from {input_dir} ...")
     raw_advisories = read_raw_advisories_text(input_dir)
-    chunks = ingest_directory(input_dir, llm)
+    chunks = _load_stage0_cache(actor, input_dir, backend, require_live=require_live) if reuse_extractions else None
+    if chunks is not None:
+        print(f"[Baseline] Reusing {len(chunks)} ContextualChunks from {_stage0_cache_path().name}.")
+    else:
+        chunks = ingest_directory(input_dir, llm)
+        _save_stage0_cache(actor, input_dir, backend, chunks)
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
 
     print(f"[Baseline] Generating single-prompt profile and decomposing claims ({config.GENERATOR_MODEL}) ...")
@@ -463,6 +610,11 @@ def main() -> None:
         action="store_true",
         help="Skip gold key-judgment coverage scoring in --mode eval (it costs ~60 checker calls once).",
     )
+    parser.add_argument(
+        "--reuse-extractions",
+        action="store_true",
+        help="Reuse valid Stage 0 chunk and Stage 1 raw-claim checkpoints from data/artifacts.",
+    )
     args = parser.parse_args()
 
     llm = get_llm_backend(force_mock=args.mock, require_live=args.live)
@@ -473,6 +625,8 @@ def main() -> None:
             input_dir=args.input_dir,
             llm=llm,
             validator_kind=args.validator,
+            reuse_extractions=args.reuse_extractions,
+            require_live=args.live,
         )
     elif args.mode == "baseline":
         run_baseline(
@@ -480,6 +634,8 @@ def main() -> None:
             input_dir=args.input_dir,
             llm=llm,
             validator_kind=args.validator,
+            reuse_extractions=args.reuse_extractions,
+            require_live=args.live,
         )
     elif args.mode == "eval":
         run_eval(

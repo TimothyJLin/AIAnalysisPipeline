@@ -416,3 +416,92 @@ def test_stage4_zero_rewrite_deterministic_assembly_never_calls_llm() -> None:
     assert "(hedging=confirmed_observed, p=0.96)" in md_stub
     assert "[s06_talos, s06_talos__chunk_02]" in md_stub
     assert "## Verified Source Receipts" in md_stub
+
+
+def test_semantic_offline_bucketing_and_doc_id_first_baseline_matching(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from stage2_5_consolidate import _EMBEDDING_MODEL_SINGLETON
+    from stage4_synthesize import _match_best_chunk
+
+    monkeypatch.setenv("CTI_OFFLINE_EMBEDDINGS", "1")
+    _EMBEDDING_MODEL_SINGLETON.clear()
+
+    def _mk(cid: str, text: str, mitre: str | None, doc: str) -> AtomicClaim:
+        r = SourceReceipt(doc_id=doc, chunk_id=f"{doc}__chunk_01", verbatim_quote=text[:30])
+        return AtomicClaim(
+            claim_id=cid,
+            actor="Salt Typhoon",
+            category="operational_tradecraft_ttps",
+            claim_text=text,
+            source_hedging="confirmed_observed",
+            mitre_id=mitre,
+            receipts=[r],
+            doc_id=doc,
+            chunk_id=r.chunk_id,
+            verbatim_quote=r.verbatim_quote,
+        )
+
+    c_dup1 = _mk("c1", "Salt Typhoon modified router ACL configurations to permit access.", "T1070.001", "s01")
+    c_dup2 = _mk("c2", "Salt Typhoon modified router ACL configurations to allow access.", "T1070.001", "s05")
+    c_diff_mitre = _mk("c3", "Salt Typhoon modified router ACL configurations to permit access.", "T1562", "s06")
+    c_contested = _mk("c4", "Salt Typhoon modified router ACL configurations to permit access.", "T1070.001", "s08")
+
+    det = {
+        c.claim_id: DeterministicCheckDetail(
+            claim_id=c.claim_id,
+            quote_partial_ratio=100.0,
+            quote_pass=True,
+            quote_exact=True,
+            mitre_valid=True,
+            actor_alias_pass=True,
+            deterministic_pass=True,
+            contested_alias=(c.claim_id == "c4"),
+            valid_receipt_count=1,
+            total_receipt_count=1,
+        )
+        for c in (c_dup1, c_dup2, c_diff_mitre, c_contested)
+    }
+    merged = consolidate_claims([c_dup1, c_dup2, c_diff_mitre, c_contested], det, "Salt Typhoon", MockCTILLMClient(), mode="dedupe")
+    # c1 + c2 share (category, T1070.001, contested=False) -> merge; c3 (T1562) & c4 (contested=True) stay separate.
+    assert len(merged) == 3
+
+    # Fair doc_id-first chunk matching for baseline claims
+    ch_cisa = ContextualChunk(
+        doc_id="s01_cisa_aa25_239a",
+        chunk_id="s01_cisa_aa25_239a__chunk_08",
+        section_title="Exploitation",
+        situating_header="CISA advisory.",
+        raw_text="Salt Typhoon exploited Cisco routers for persistent access.",
+    )
+    ch_contested = ContextualChunk(
+        doc_id="s08_trend_earth_estries_2023",
+        chunk_id="s08_trend_earth_estries_2023__chunk_04",
+        section_title="Backdoor",
+        situating_header="Trend report.",
+        raw_text="Earth Estries exploited Cisco routers and deployed GhostSpider backdoors for persistent access.",
+    )
+    baseline_cisa_claim = AtomicClaim(
+        claim_id="b1",
+        actor="Salt Typhoon",
+        category="initial_access_exploitation",
+        claim_text="Salt Typhoon exploited Cisco routers for persistent access.",
+        source_hedging="confirmed_observed",
+        doc_id="AA25-239A",
+        chunk_id="",
+        verbatim_quote="exploited Cisco routers for persistent access",
+        receipts=[SourceReceipt(doc_id="AA25-239A", chunk_id="", verbatim_quote="exploited Cisco routers for persistent access")],
+    )
+    matched = _match_best_chunk(baseline_cisa_claim, [ch_contested, ch_cisa])
+    assert matched is not None and matched.doc_id == "s01_cisa_aa25_239a"
+
+    # Unrecognized/empty doc_id falls back corpus-wide
+    unknown_claim = baseline_cisa_claim.model_copy(
+        update={
+            "doc_id": "",
+            "verbatim_quote": "deployed GhostSpider backdoors",
+            "receipts": [SourceReceipt(doc_id="", chunk_id="", verbatim_quote="deployed GhostSpider backdoors")],
+        }
+    )
+    fallback = _match_best_chunk(unknown_claim, [ch_cisa, ch_contested])
+    assert fallback is not None and fallback.doc_id == "s08_trend_earth_estries_2023"

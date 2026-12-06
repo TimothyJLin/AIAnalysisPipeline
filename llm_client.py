@@ -414,7 +414,7 @@ class LiteLLMBackend:
             "\"support_prob\": float_in_0_to_1, \"rationale\": \"short explanation\"}."
         )
         chunks_block = "\n\n".join(
-            f"[CitedChunk {idx}]\n"
+            f"[Receipt {idx} -> {ch.doc_id}, {ch.chunk_id}]\n"
             f"  doc_id: {ch.doc_id}\n"
             f"  document_context: {_DOC_CONTEXT.get(ch.doc_id, 'not available')}\n"
             f"  chunk_id: {ch.chunk_id}\n"
@@ -558,7 +558,7 @@ class LiteLLMBackend:
         chunks: list[ContextualChunk],
     ) -> NaiveBaselineOutput:
         combined_text = "\n\n".join(
-            f"=== DOCUMENT: {doc_id} ===\n{text}" for doc_id, text in raw_advisories.items()
+            f"[doc_id: {doc_id}]\n=== DOCUMENT: {doc_id} ===\n{text}" for doc_id, text in raw_advisories.items()
         )
         system_prompt = (
             "Write a structured 5-section Threat Actor Capability Assessment (~25-40 claims) with "
@@ -577,7 +577,7 @@ class LiteLLMBackend:
             "- claim_text: the claim as stated in your assessment\n"
             "- source_hedging: one of confirmed_observed, almost_certain, likely, roughly_even, unlikely, unspecified\n"
             "- mitre_id: MITRE ATT&CK ID (e.g. T1003.003) or null\n"
-            "- receipts: list with one item [{\"doc_id\": the id from the '=== DOCUMENT: <id> ===' header "
+            "- receipts: list with one item [{\"doc_id\": the exact id from '[doc_id: <id>]' / '=== DOCUMENT: <id> ===' "
             "you are citing, \"chunk_id\": \"\", \"verbatim_quote\": exact text copied from that document, "
             "\"source_attribution\": one of authoring_agency_confirmed, industry_partner_reported, "
             "analytic_judgment, unspecified}]"

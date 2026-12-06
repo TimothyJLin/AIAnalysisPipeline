@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import defaultdict
+from typing import Any
 
 import numpy as np
 from sklearn.cluster import AgglomerativeClustering
@@ -13,6 +15,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 import config
 from llm_client import LLMBackend
 from schemas import AtomicClaim, ClaimCategory, DeterministicCheckDetail, SourceReceipt
+
+_EMBEDDING_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"
+_EMBEDDING_MODEL_SINGLETON: dict[str, Any] = {}
 
 _ATTRIBUTION_PRIORITY: dict[str, int] = {
     "authoring_agency_confirmed": 4,
@@ -75,28 +80,75 @@ def _dedupe_and_rank_receipts(
     return selected
 
 
-def _cluster_indices_tfidf(
+def _get_embedding_model(model_id: str = _EMBEDDING_MODEL_ID) -> Any | None:
+    """Lazily load and cache SentenceTransformer bi-encoder, returning None when offline."""
+    if os.getenv("CTI_OFFLINE_EMBEDDINGS", "0") == "1":
+        return None
+    if model_id in _EMBEDDING_MODEL_SINGLETON:
+        return _EMBEDDING_MODEL_SINGLETON[model_id]
+    try:
+        from sentence_transformers import SentenceTransformer
+
+        model = SentenceTransformer(model_id)
+    except Exception:
+        _EMBEDDING_MODEL_SINGLETON[model_id] = None
+        return None
+    _EMBEDDING_MODEL_SINGLETON[model_id] = model
+    return model
+
+
+def _l2_normalize_rows(mat: np.ndarray) -> np.ndarray:
+    arr = np.asarray(mat, dtype=float)
+    if arr.ndim != 2 or arr.shape[0] == 0:
+        return arr
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms[norms == 0.0] = 1.0
+    return arr / norms
+
+
+def _encode_with_backend_info(texts: list[str]) -> tuple[np.ndarray, bool]:
+    """Encode texts into L2-normalized vectors, returning (matrix, used_dense_biencoder)."""
+    n = len(texts)
+    if n == 0:
+        return np.zeros((0, 0), dtype=float), False
+
+    model = _get_embedding_model()
+    if model is not None:
+        try:
+            emb = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
+            return _l2_normalize_rows(np.asarray(emb, dtype=float)), True
+        except Exception:
+            pass
+
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    try:
+        tfidf = vectorizer.fit_transform(texts).toarray()
+    except ValueError:
+        return np.eye(n, dtype=float), False
+    return _l2_normalize_rows(tfidf), False
+
+
+def _encode_claim_texts(texts: list[str]) -> np.ndarray:
+    """Encode claim texts using frozen all-MiniLM-L6-v2 embeddings with TF-IDF offline fallback."""
+    mat, _ = _encode_with_backend_info(texts)
+    return mat
+
+
+def _cluster_indices_semantic(
     texts: list[str],
     n_clusters: int | None = None,
     distance_threshold: float | None = None,
     linkage: str = "average",
 ) -> list[list[int]]:
-    """Cluster short claim texts via TF-IDF cosine distance using AgglomerativeClustering."""
+    """Cluster short claim texts via cosine distance using semantic embeddings or TF-IDF fallback."""
     n = len(texts)
     if n <= 1:
         return [[0]] if n == 1 else []
 
-    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
-    try:
-        mat = vectorizer.fit_transform(texts).toarray()
-    except ValueError:
-        return [[i] for i in range(n)]
-
-    norms = np.linalg.norm(mat, axis=1, keepdims=True)
-    norms[norms == 0.0] = 1.0
-    mat_norm = mat / norms
-    sim = np.clip(mat_norm @ mat_norm.T, 0.0, 1.0)
+    mat_norm, used_dense = _encode_with_backend_info(texts)
+    sim = np.clip(mat_norm @ mat_norm.T, -1.0, 1.0)
     dist = np.clip(1.0 - sim, 0.0, 1.0)
+    np.fill_diagonal(dist, 0.0)
 
     if n_clusters is not None:
         k = max(1, min(n, n_clusters))
@@ -106,7 +158,8 @@ def _cluster_indices_tfidf(
             linkage=linkage,
         )
     else:
-        thresh = distance_threshold if distance_threshold is not None else 0.55
+        default_thresh = 0.22 if used_dense else 0.35
+        thresh = distance_threshold if distance_threshold is not None else default_thresh
         model = AgglomerativeClustering(
             n_clusters=None,
             distance_threshold=thresh,
@@ -119,6 +172,21 @@ def _cluster_indices_tfidf(
     for idx, lbl in enumerate(labels):
         groups[int(lbl)].append(idx)
     return list(groups.values())
+
+
+def _cluster_indices_tfidf(
+    texts: list[str],
+    n_clusters: int | None = None,
+    distance_threshold: float | None = None,
+    linkage: str = "average",
+) -> list[list[int]]:
+    """Cluster short claim texts via semantic/TF-IDF cosine distance using AgglomerativeClustering."""
+    return _cluster_indices_semantic(
+        texts,
+        n_clusters=n_clusters,
+        distance_threshold=distance_threshold,
+        linkage=linkage,
+    )
 
 
 def _merge_small_buckets_to_target(
@@ -291,28 +359,32 @@ def dedupe_claims(
     surviving: list[AtomicClaim],
     det_details: dict[str, DeterministicCheckDetail],
     actor: str,
-    similarity: float = config.DEDUPE_SIMILARITY,
+    similarity: float | None = None,
     max_receipts: int = config.MAX_RECEIPTS_PER_CLAIM,
 ) -> list[AtomicClaim]:
-    """Merge only near-duplicate claims (same category, every pair >= `similarity`).
+    """Merge only near-duplicate claims inside strict (category, mitre_id, contested_alias) buckets.
 
-    No LLM rewrite: each merged claim keeps one original claim's text and hedge word-for-word,
+    No LLM rewrite: each merged claim keeps one representative claim's text and hedge word-for-word,
     so the checker grades wording that came straight out of a single chunk.
     """
-    by_cat: dict[ClaimCategory, list[AtomicClaim]] = defaultdict(list)
+    buckets: dict[tuple[ClaimCategory, str | None, bool], list[AtomicClaim]] = defaultdict(list)
     for c in surviving:
-        by_cat[c.category].append(c)
+        mitre_key = (c.mitre_id or "").strip().upper() or None
+        det = det_details.get(c.claim_id)
+        contested = bool(det.contested_alias) if det is not None else False
+        buckets[(c.category, mitre_key, contested)].append(c)
 
     out: list[AtomicClaim] = []
     idx = 0
-    for cat_claims in by_cat.values():
-        groups = _cluster_indices_tfidf(
-            [c.claim_text for c in cat_claims],
-            distance_threshold=1.0 - similarity,
-            linkage="complete",
+    explicit_thresh = (1.0 - similarity) if similarity is not None else None
+    for bucket_claims in buckets.values():
+        groups = _cluster_indices_semantic(
+            [c.claim_text for c in bucket_claims],
+            distance_threshold=explicit_thresh,
+            linkage="average",
         )
         for idxs in groups:
-            cluster_claims = [cat_claims[i] for i in idxs]
+            cluster_claims = [bucket_claims[i] for i in idxs]
             anchor = _pick_representative(cluster_claims, det_details)
             receipts = _receipts_anchor_first(anchor, cluster_claims, max_receipts)
             if not receipts:

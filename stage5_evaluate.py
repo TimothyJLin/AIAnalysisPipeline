@@ -18,7 +18,7 @@ from sklearn.metrics import brier_score_loss, cohen_kappa_score
 from sklearn.model_selection import StratifiedKFold
 
 import config
-from schemas import AtomicClaim, PipelineRunBundle, ValidationResult, VerdictLiteral
+from schemas import AtomicClaim, ContextualChunk, PipelineRunBundle, ValidationResult, VerdictLiteral
 
 
 def compute_survival_metrics(
@@ -450,16 +450,108 @@ def _resolve_ground_truth(
     return np.array(y_list, dtype=int), np.array(idx, dtype=int), verdicts, source
 
 
+def compute_bootstrap_ci(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    n_boot: int = 1000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Compute bootstrap 95% confidence intervals for Brier Score, ECE, and empirical support rate."""
+    y_arr = (np.asarray(y_true, dtype=float) >= 0.5).astype(int)
+    p_arr = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    n = len(y_arr)
+    if n == 0 or len(p_arr) != n:
+        return {
+            "brier_ci95": [None, None],
+            "ece_ci95": [None, None],
+            "support_rate_ci95": [None, None],
+        }
+
+    rng = np.random.default_rng(seed)
+    idx_mat = rng.integers(0, n, size=(n_boot, n))
+    y_boots = y_arr[idx_mat]
+    p_boots = p_arr[idx_mat]
+
+    brier_vals = np.mean((p_boots - y_boots) ** 2, axis=1)
+    supp_vals = np.mean(y_boots, axis=1)
+    ece_vals = np.array(
+        [compute_ece(y_boots[i], p_boots[i], n_bins=5) for i in range(n_boot)],
+        dtype=float,
+    )
+
+    return {
+        "brier_ci95": [
+            round(float(np.percentile(brier_vals, 2.5)), 4),
+            round(float(np.percentile(brier_vals, 97.5)), 4),
+        ],
+        "ece_ci95": [
+            round(float(np.percentile(ece_vals, 2.5)), 4),
+            round(float(np.percentile(ece_vals, 97.5)), 4),
+        ],
+        "support_rate_ci95": [
+            round(float(np.percentile(supp_vals, 2.5)), 4),
+            round(float(np.percentile(supp_vals, 97.5)), 4),
+        ],
+    }
+
+
+def compare_brier_bootstrap_pvalue(
+    y_a: np.ndarray,
+    p_a: np.ndarray,
+    y_b: np.ndarray,
+    p_b: np.ndarray,
+    n_boot: int = 1000,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Bootstrap Brier difference (arm A - arm B), 95% CI, and two-sided empirical p-value."""
+    ya = (np.asarray(y_a, dtype=float) >= 0.5).astype(float)
+    pa = np.clip(np.asarray(p_a, dtype=float), 0.0, 1.0)
+    yb = (np.asarray(y_b, dtype=float) >= 0.5).astype(float)
+    pb = np.clip(np.asarray(p_b, dtype=float), 0.0, 1.0)
+    if len(ya) == 0 or len(yb) == 0 or len(ya) != len(pa) or len(yb) != len(pb):
+        raise ValueError("Both arms must have non-empty matching y and prob arrays.")
+
+    obs_delta = compute_brier_score(ya, pa) - compute_brier_score(yb, pb)
+    rng = np.random.default_rng(seed)
+    ia = rng.integers(0, len(ya), size=(n_boot, len(ya)))
+    ib = rng.integers(0, len(yb), size=(n_boot, len(yb)))
+    brier_a = np.mean((pa[ia] - ya[ia]) ** 2, axis=1)
+    brier_b = np.mean((pb[ib] - yb[ib]) ** 2, axis=1)
+    diffs = brier_a - brier_b
+
+    ci_lo = float(np.percentile(diffs, 2.5))
+    ci_hi = float(np.percentile(diffs, 97.5))
+    p_le = (int(np.sum(diffs <= 0.0)) + 1) / (n_boot + 1)
+    p_ge = (int(np.sum(diffs >= 0.0)) + 1) / (n_boot + 1)
+    p_val = min(1.0, 2.0 * min(p_le, p_ge))
+
+    return {
+        "delta_brier": round(float(obs_delta), 4),
+        "ci95_low": round(ci_lo, 4),
+        "ci95_high": round(ci_hi, 4),
+        "p_value": round(float(p_val), 4),
+    }
+
+
 def _calibration_block(
     y: np.ndarray, probs_all: np.ndarray, idx: np.ndarray
 ) -> dict[str, Any]:
     if len(idx) == 0:
-        return {"brier_score": None, "ece": None, "human_supported_rate": None}
+        return {
+            "brier_score": None,
+            "ece": None,
+            "human_supported_rate": None,
+            "brier_ci95": [None, None],
+            "ece_ci95": [None, None],
+            "support_rate_ci95": [None, None],
+        }
     probs = probs_all[idx]
+    ci = compute_bootstrap_ci(y, probs)
     return {
         "brier_score": round(compute_brier_score(y, probs), 4),
         "ece": round(compute_ece(y, probs), 4),
         "human_supported_rate": round(float(np.mean(y)), 4),
+        **ci,
     }
 
 
@@ -571,10 +663,16 @@ def evaluate_runs(
         }
 
     comparison = _comparison_block(grounded, baseline, g_y, g_probs, g_idx, b_y, b_probs, b_idx)
+    brier_vs_base = (
+        compare_brier_bootstrap_pvalue(g_y, g_probs[g_idx], b_y, b_probs[b_idx])
+        if (len(g_idx) >= 5 and len(b_idx) >= 5)
+        else None
+    )
 
     return {
         "backend": {"grounded": grounded.backend, "baseline": baseline.backend},
         "comparison": comparison,
+        "brier_comparison_vs_baseline": brier_vs_base,
         "grounded": {
             **compute_survival_metrics(grounded.claims, grounded.validations),
             **det_breakdown(grounded),
@@ -642,11 +740,15 @@ def evaluate_probability_estimator(
             }
         )
 
+    boot_ci = compute_bootstrap_ci(y_int, p_clip)
     return {
         "label": label,
         "accuracy": round(accuracy, 4),
         "brier_score": round(brier, 4),
         "ece": round(ece, 4),
+        "brier_ci95": boot_ci["brier_ci95"],
+        "ece_ci95": boot_ci["ece_ci95"],
+        "support_rate_ci95": boot_ci["support_rate_ci95"],
         "probs": [round(float(v), 6) for v in p_clip],
         "mean_predicted_prob": mean_pred,
         "empirical_accuracy": emp_acc,
@@ -827,10 +929,10 @@ def run_brier_calibrator_from_human_csv(
     nli_status = require_nli_model()
 
     claim_lookup: dict[tuple[str, str], tuple[PipelineRunBundle, AtomicClaim]] = {}
-    chunk_lookup: dict[tuple[str, str], str] = {}
+    chunk_lookup: dict[tuple[str, str], ContextualChunk] = {}
     for bundle in bundles:
         for ch in bundle.chunks:
-            chunk_lookup[(bundle.mode, ch.chunk_id)] = f"{ch.situating_header}\n{ch.raw_text}".strip()
+            chunk_lookup[(bundle.mode, ch.chunk_id)] = ch
         for cl in bundle.claims:
             claim_lookup[(bundle.mode, cl.claim_id)] = (bundle, cl)
 
@@ -846,13 +948,16 @@ def run_brier_calibrator_from_human_csv(
             if mode == "baseline"
             else float(val_map[cid].calibrated_prob if cid in val_map else 0.85)
         )
-        cited_texts = [
-            chunk_lookup[(mode, r.chunk_id)]
-            for r in claim.all_receipts()
-            if (mode, r.chunk_id) in chunk_lookup
-        ]
-        chunk_text = "\n\n".join(cited_texts) or chunk_lookup.get((mode, claim.chunk_id), "")
-        feat = extract_calibration_features(claim=claim, chunk_text=chunk_text, raw_llm_prob=raw_p)
+        cited_chunks: list[ContextualChunk] = []
+        seen_cids: set[str] = set()
+        for r in claim.all_receipts():
+            if r.chunk_id and r.chunk_id not in seen_cids and (mode, r.chunk_id) in chunk_lookup:
+                seen_cids.add(r.chunk_id)
+                cited_chunks.append(chunk_lookup[(mode, r.chunk_id)])
+        if not cited_chunks and (mode, claim.chunk_id) in chunk_lookup:
+            cited_chunks = [chunk_lookup[(mode, claim.chunk_id)]]
+        chunk_input: list[ContextualChunk] | str = cited_chunks if cited_chunks else ""
+        feat = extract_calibration_features(claim=claim, chunk_text=chunk_input, raw_llm_prob=raw_p)
         features.append(feat)
         targets.append(1.0 if verdict == "SUPPORTED" else 0.0)
 
