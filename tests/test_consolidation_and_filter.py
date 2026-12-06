@@ -294,3 +294,59 @@ def test_merge_modes_dedupe_keeps_original_wording_and_off_passes_through() -> N
     assert merged.source_hedging == "likely"
     assert merged.receipts[0].doc_id == "S04"
     assert {r.doc_id for r in merged.all_receipts()} == {"S01", "S04"}
+
+
+def test_stage1_blocks_front_matter_intake_forms_and_mitigation_stubs() -> None:
+    from stage1_extract import is_junk_sentence_or_claim
+
+    llm = MockCTILLMClient()
+    banner = "Last Revised: September 03, 2025 Alert Code: AA25-239A Related topics: Cybersecurity Best Practices."
+    form_line = (
+        "Date, time, and location of the incident; Number of people affected; "
+        "Name of the submitting company or organization; and Designated point of contact."
+    )
+    stub_line = "Suggested configuration changes to mitigate described issues."
+
+    assert is_junk_sentence_or_claim(banner) is True
+    assert is_junk_sentence_or_claim(form_line) is True
+    assert is_junk_sentence_or_claim(stub_line) is True
+    assert is_junk_sentence_or_claim("Salt Typhoon exploited Cisco IOS XE CVE-2023-20198 on edge routers.") is False
+    assert is_junk_sentence_or_claim("Exploitation of zero-day vulnerabilities has not been observed to date.") is False
+
+    banner_chunk = ContextualChunk(
+        doc_id="s01_cisa_aa25_239a",
+        chunk_id="s01_cisa_aa25_239a__chunk_01",
+        section_title="Countering Chinese State-Sponsored Actors",
+        situating_header="Document metadata header.",
+        raw_text=f"{banner} Critical Infrastructure Security and Resilience.",
+    )
+    assert is_non_capability_chunk(banner_chunk, "Salt Typhoon")[0] is True
+    assert extract_claims_from_chunk(banner_chunk, "Salt Typhoon", llm) == []
+
+    intake_chunk = ContextualChunk(
+        doc_id="s01_cisa_aa25_239a",
+        chunk_id="s01_cisa_aa25_239a__chunk_155",
+        section_title="Cybersecurity and Infrastructure Security Agency (CISA)",
+        situating_header="Reporting contact section.",
+        raw_text=(
+            "U.S. organizations are encouraged to report suspicious or criminal activity related to "
+            f"information in this advisory to CISA via its Incident Reporting System. {form_line}"
+        ),
+    )
+    assert is_non_capability_chunk(intake_chunk, "Salt Typhoon")[0] is True
+    assert extract_claims_from_chunk(intake_chunk, "Salt Typhoon", llm) == []
+
+    mixed_chunk = ContextualChunk(
+        doc_id="s06_talos_weathering_storm",
+        chunk_id="s06_talos_weathering_storm__chunk_05",
+        section_title="Hardening and Observations",
+        situating_header="Mixed technical observations and mitigation heading.",
+        raw_text=(
+            f"{stub_line} "
+            "Salt Typhoon actors leveraged compromised TACACS accounts and modified router ACLs to persist."
+        ),
+    )
+    extracted = extract_claims_from_chunk(mixed_chunk, "Salt Typhoon", llm)
+    assert len(extracted) == 1
+    assert "Suggested configuration changes" not in extracted[0].claim_text
+    assert "modified router ACLs" in extracted[0].claim_text

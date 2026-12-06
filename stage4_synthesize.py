@@ -293,6 +293,50 @@ def _find_quote_span_in_text(
     return None
 
 
+_DOC_TOKEN_MAP = {
+    "cisa": "CISA",
+    "fbi": "FBI",
+    "nsa": "NSA",
+    "ofac": "OFAC",
+    "eset": "ESET",
+    "recordedfuture": "Recorded Future",
+    "redmike": "RedMike",
+    "ghostemperor": "GhostEmperor",
+    "famoussparrow": "FamousSparrow",
+    "trend": "Trend Micro",
+    "nov2024": "Nov 2024",
+}
+
+
+def pretty_doc_ref(doc_id: str, chunk_id: str | None = None, sep: str = " ") -> str:
+    """Format raw doc/chunk IDs into concise human-readable citations (e.g. 'AA25-239A §14')."""
+    raw_doc = (doc_id or "").strip()
+    if not raw_doc and chunk_id:
+        raw_doc = chunk_id.split("__chunk_", 1)[0].strip()
+
+    advisory_match = re.search(r"(?:^|[_-])(aa\d{2})[_-]?(\d{3}[a-z]?)(?:$|[_-])", raw_doc.lower())
+    if advisory_match:
+        doc_label = f"{advisory_match.group(1).upper()}-{advisory_match.group(2).upper()}"
+    else:
+        stem = re.sub(r"^s\d+_", "", raw_doc)
+        parts = [tok for tok in re.split(r"[_-]+", stem) if tok]
+        formatted_parts: list[str] = []
+        for tok in parts:
+            low = tok.lower()
+            if low in _DOC_TOKEN_MAP:
+                formatted_parts.append(_DOC_TOKEN_MAP[low])
+            elif re.match(r"^[a-z]{2}\d{3,}$", low):
+                formatted_parts.append(tok.upper())
+            else:
+                formatted_parts.append(tok.capitalize())
+        doc_label = " ".join(formatted_parts) or "Source"
+
+    chunk_match = re.search(r"__(?:chunk_|c)(\d+)", (chunk_id or "").strip())
+    if chunk_match:
+        return f"{doc_label}{sep}§{int(chunk_match.group(1))}"
+    return doc_label
+
+
 def _window_around_span(
     full_text: str,
     span: tuple[int, int],
@@ -331,8 +375,8 @@ def _window_around_span(
             suffix = " …" if win_e < len(full_text) else ""
             return f"{prefix}{snippet}{suffix}"
 
-    # Fallback when a table-heavy block forms a single mega-sentence: keep 180 word-aligned chars around [s, e].
-    pad = 180
+    # Fallback when a table-heavy block forms a single mega-sentence: scale pad with max_window_chars.
+    pad = min(180, max(60, max_window_chars // 3))
     raw_start = max(0, s - pad)
     if raw_start > 0:
         space_after = full_text.find(" ", raw_start, s)
@@ -396,8 +440,9 @@ def format_paragraph_with_bold_quote(
         full_text = re.sub(r"\s+", " ", raw_text).strip()
         full_span = _find_quote_span_in_text(full_text, quote_clean, pattern)
         if full_span is None:
-            if len(full_text) > 450:
-                cut = full_text[:450].rsplit(" ", 1)[0].strip() or full_text[:450]
+            unmatched_limit = min(450, max_window_chars)
+            if len(full_text) > unmatched_limit:
+                cut = full_text[:unmatched_limit].rsplit(" ", 1)[0].strip() or full_text[:unmatched_limit]
                 snippet = f"{cut}…"
             else:
                 snippet = full_text
@@ -431,12 +476,14 @@ def format_paragraph_with_bold_quote(
 def build_comparison_table_html(
     bundle: PipelineRunBundle,
     only_surviving: bool,
+    category_filter: str | None = None,
+    max_rows: int | None = None,
 ) -> tuple[str, int]:
     """Render a wrapped, zero-indent HTML comparison table quoting source paragraphs."""
     val_map = {v.claim_id: v for v in bundle.validations}
     chunks_by_id = {ch.chunk_id: ch for ch in bundle.chunks}
-    rows_html: list[str] = []
 
+    filtered_claims: list[AtomicClaim] = []
     for claim in bundle.claims:
         val = val_map.get(claim.claim_id)
         if only_surviving:
@@ -447,7 +494,24 @@ def build_comparison_table_html(
                 or val.calibrated_prob < config.SURVIVAL_PROB_THRESHOLD
             ):
                 continue
+        if category_filter and category_filter not in ("all", "All Categories"):
+            if claim.category != category_filter:
+                continue
+        filtered_claims.append(claim)
 
+    filtered_claims.sort(
+        key=lambda c: (
+            -len({r.doc_id for r in c.all_receipts() if r.doc_id}),
+            -len(c.all_receipts()),
+            -(val_map[c.claim_id].calibrated_prob if c.claim_id in val_map else 0.0),
+        )
+    )
+    if max_rows is not None and max_rows > 0:
+        filtered_claims = filtered_claims[:max_rows]
+
+    rows_html: list[str] = []
+    for claim in filtered_claims:
+        val = val_map.get(claim.claim_id)
         receipts = claim.all_receipts()
         if not receipts:
             receipts = [
@@ -463,10 +527,21 @@ def build_comparison_table_html(
         for receipt in receipts:
             chunk = chunks_by_id.get(receipt.chunk_id) or chunks_by_id.get(claim.chunk_id)
             raw_text = chunk.raw_text if chunk is not None else ""
-            para_html, _ = format_paragraph_with_bold_quote(raw_text, receipt.verbatim_quote)
+            para_html, _ = format_paragraph_with_bold_quote(
+                raw_text, receipt.verbatim_quote, max_window_chars=260
+            )
+            src_tag = pretty_doc_ref(
+                receipt.doc_id or claim.doc_id,
+                receipt.chunk_id or claim.chunk_id,
+                sep=" · ",
+            )
+            block_html = (
+                f"<div style='font-size:0.78rem; color:#64748b; margin-bottom:3px;'>{html.escape(src_tag)}</div>"
+                f"<div>{para_html}</div>"
+            )
             if para_html not in seen_blocks:
                 seen_blocks.add(para_html)
-                para_blocks.append(para_html)
+                para_blocks.append(block_html)
 
         source_cell_html = "<hr style='border:none; border-top:1px dashed #cbd5e1; margin:10px 0;'/>".join(para_blocks)
         claim_clean = html.escape(re.sub(r"\s+", " ", claim.claim_text).strip())
@@ -506,13 +581,13 @@ def build_comparison_table_html(
 
     th_style = (
         "position:sticky; top:0; background:#f1f5f9; color:#0f172a; font-weight:700; "
-        "text-align:left; padding:12px 16px; border-bottom:2px solid #cbd5e1; z-index:1;"
+        "text-align:left; padding:12px 16px; border-bottom:2px solid #cbd5e1; z-index:1; white-space:nowrap;"
     )
     table_parts = [
         "<div style='max-height:640px; overflow-y:auto; overflow-x:hidden; border:1px solid #cbd5e1; border-radius:8px; background:#ffffff; margin-bottom:10px;'>",
         "<table style='width:100%; table-layout:fixed; border-collapse:collapse; font-size:0.95rem; line-height:1.6; color:#1e293b; background:#ffffff;'>",
-        "<colgroup><col style='width:36%;'/><col style='width:50%;'/><col style='width:14%;'/></colgroup>",
-        f"<thead><tr><th style='{th_style}'>Claim</th><th style='{th_style}'>Source / Quote</th><th style='{th_style}'>Probability True</th></tr></thead>",
+        "<colgroup><col style='width:38%;'/><col style='width:49%;'/><col style='width:13%;'/></colgroup>",
+        f"<thead><tr><th style='{th_style}'>Claim</th><th style='{th_style}'>Source Receipt</th><th style='{th_style}'>Confidence</th></tr></thead>",
         "<tbody>",
         *rows_html,
         "</tbody>",

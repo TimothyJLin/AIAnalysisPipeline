@@ -26,6 +26,7 @@ _BOILERPLATE_TITLES = (
     "glossary",
     "appendix",
     "further reading",
+    "incident reporting",
 )
 
 _IOC_TITLES = (
@@ -53,6 +54,8 @@ _MITIGATION_TITLES = (
     "validating",
     "what you can do",
     "protecting",
+    "preventative",
+    "preventive",
 )
 
 _DEFENDER_DIRECTIVE_RE = re.compile(
@@ -72,6 +75,50 @@ _ACTOR_CAPABILITY_CUE_RE = re.compile(
     r"created tunnels|exfiltrat|deployed|collected|evaded|zero-day|"
     r"not been observed|have not independently confirmed|capable of|"
     r"persist|lateral movement|credential|backdoor|web shell|router|implant"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_METADATA_OR_FORM_RE = re.compile(
+    r"(?:"
+    r"last revised\s*:|alert code\s*:|related topics\s*:|"
+    r"original release date\s*:|release date\s*:|"
+    r"\bsubmitting company\b|\bdesignated point of contact\b|"
+    r"\bincident reporting\b|\bnumber of people affected\b|"
+    r"\bdate,\s*time,\s*and location of the incident\b|"
+    r"\bencouraged to report suspicious or criminal activity\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_MITIGATION_STUB_RE = re.compile(
+    r"\b("
+    r"suggested configuration changes|mitigate described issues|"
+    r"mitigations? and recommendations?|recommended mitigations?|"
+    r"preventative measures|preventive measures|"
+    r"rigorously adhere to security best practices|"
+    r"stay up-to-date on security advisories"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_GAP_CUE_RE = re.compile(
+    r"\b("
+    r"not been observed|have not independently confirmed|remains? unknown|"
+    r"unknown in most|unobserved|no evidence|limited visibility|cannot confirm"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_FINITE_VERB_RE = re.compile(
+    r"\b("
+    r"is|are|was|were|has|have|had|uses?|used|exploits?|exploited|targets?|targeted|"
+    r"conducts?|conducted|maintains?|maintained|deploys?|deployed|remains?|remain|"
+    r"can|may|could|will|would|operates?|operated|leverages?|leveraged|"
+    r"compromises?|compromised|steals?|stole|captures?|captured|collects?|collected|"
+    r"routes?|routed|disables?|disabled|modifies?|modified|establishes?|established|"
+    r"accesses?|accessed|invokes?|invoked|stages?|staged|executes?|executed|"
+    r"performs?|performed|gains?|gained|persists?|persisted"
     r")\b",
     re.IGNORECASE,
 )
@@ -115,6 +162,10 @@ def is_non_capability_chunk(chunk: ContextualChunk, actor: str) -> tuple[bool, s
     is_mitigation_section = any(tok in title_low for tok in _MITIGATION_TITLES)
     defender_hits = len(_DEFENDER_DIRECTIVE_RE.findall(raw_clean))
     capability_hits = len(_ACTOR_CAPABILITY_CUE_RE.findall(raw_clean))
+    if _METADATA_OR_FORM_RE.search(raw_clean) and capability_hits < 2:
+        return True, "metadata_or_incident_form"
+    if _MITIGATION_STUB_RE.search(raw_clean) and capability_hits == 0:
+        return True, "defensive_mitigation_or_hunting"
     if is_mitigation_section and capability_hits < 2:
         return True, "defensive_mitigation_or_hunting"
     if defender_hits >= 2 and capability_hits == 0:
@@ -148,6 +199,27 @@ def _is_defender_directive(claim_text: str) -> bool:
     return False
 
 
+def is_junk_sentence_or_claim(text: str) -> bool:
+    """Reject front-matter metadata, incident intake forms, and bare mitigation stubs."""
+    clean = re.sub(r"\s+", " ", (text or "")).strip()
+    if not clean:
+        return True
+    if _METADATA_OR_FORM_RE.search(clean):
+        return True
+    if _is_defender_directive(clean):
+        return True
+    has_cap_or_gap = bool(_ACTOR_CAPABILITY_CUE_RE.search(clean) or _GAP_CUE_RE.search(clean))
+    if _MITIGATION_STUB_RE.search(clean) and not has_cap_or_gap:
+        return True
+    if clean.count(";") >= 2 and not has_cap_or_gap:
+        return True
+    if not has_cap_or_gap and (
+        clean.endswith(":") or (len(clean.split()) < 9 and not _FINITE_VERB_RE.search(clean))
+    ):
+        return True
+    return False
+
+
 def extract_claims_from_chunk(
     chunk: ContextualChunk,
     actor: str,
@@ -167,7 +239,7 @@ def extract_claims_from_chunk(
     normalized: list[AtomicClaim] = []
     for idx, claim in enumerate(raw_claims, start=1):
         claim_text = claim.claim_text.strip()
-        if not claim_text or _is_defender_directive(claim_text):
+        if not claim_text or is_junk_sentence_or_claim(claim_text):
             continue
 
         claim_id = claim.claim_id.strip() or f"{chunk.chunk_id}_c{idx:02d}"
@@ -189,7 +261,7 @@ def extract_claims_from_chunk(
                 source_attribution=r.source_attribution,
             )
             for r in receipts
-            if r.verbatim_quote.strip()
+            if r.verbatim_quote.strip() and not is_junk_sentence_or_claim(r.verbatim_quote)
         ]
         if not pinned_receipts:
             continue

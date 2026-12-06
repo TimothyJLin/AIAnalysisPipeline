@@ -791,6 +791,8 @@ class MockCTILLMClient:
         actor: str,
         chunk: ContextualChunk,
     ) -> list[AtomicClaim]:
+        from stage1_extract import is_junk_sentence_or_claim
+
         sentences = [
             s.strip()
             for s in re.split(r"(?<!U\.S\.)(?<=[.!?])\s+", re.sub(r"\s+", " ", chunk.raw_text).strip())
@@ -799,11 +801,12 @@ class MockCTILLMClient:
         if not sentences:
             return []
 
-        # Keep only capability-bearing sentences; skip pure remediation sentences
+        # Keep only capability-bearing sentences; skip metadata, forms, and pure remediation stubs
         capability_sents = [
             s
             for s in sentences
-            if not re.search(
+            if not is_junk_sentence_or_claim(s)
+            and not re.search(
                 r"\b(organizations should|apply patches|we recommend|network defenders should|enable mfa)\b",
                 s,
                 re.IGNORECASE,

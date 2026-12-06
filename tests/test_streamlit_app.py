@@ -14,7 +14,7 @@ import config
 from llm_client import MockCTILLMClient
 from run_pipeline import run_baseline, run_grounded
 from schemas import PipelineRunBundle
-from stage4_synthesize import build_comparison_table_html, format_paragraph_with_bold_quote
+from stage4_synthesize import build_comparison_table_html, format_paragraph_with_bold_quote, pretty_doc_ref
 from stage5_evaluate import build_side_by_side_reliability_figure, compute_cohen_kappa
 
 
@@ -42,8 +42,10 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Chunks Skipped" in source
     assert "Consolidated Claims" in source
     assert "Attached SourceReceipts" in source
-    assert "Source / Quote" in source
-    assert "Probability True" in source
+    assert "pretty_doc_ref" in source
+    assert "View 2-sentence situating note" in source
+    assert "All Categories" in source
+    assert "Show top 20" in source
     assert "Side-by-Side Written Profiles" in source
     assert "Baseline Brier (checker-graded)" in source
     assert "Pipeline Brier (checker-graded)" in source
@@ -58,15 +60,17 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Extract claims" in source
     assert "AI checker" in source
     assert "font-size:0.82rem" in source
+    assert "One stage at a time" not in source
+    assert "All stages on one page" not in source
 
-    # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
+    # Verify all 6 concrete stage options and absence of raw SVG diagram blocks
     for stage_box in (
         "Split into chunks",
         "Extract claims",
         "Code check",
+        "Merge similar claims",
         "AI checker",
-        "Write the assessment",
-        "Results",
+        "Write the assessment & score it",
     ):
         assert stage_box in source
     assert "<svg" not in source
@@ -189,13 +193,21 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
     grounded_bundle = run_grounded(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
     baseline_bundle = run_baseline(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
 
+    assert pretty_doc_ref("s01_cisa_aa25_239a", "s01_cisa_aa25_239a__chunk_14") == "AA25-239A §14"
+    assert pretty_doc_ref("s01_cisa_aa25_239a", "s01_cisa_aa25_239a__chunk_14", sep=" · ") == "AA25-239A · §14"
+    assert pretty_doc_ref("s06_talos_weathering_storm", "s06_talos_weathering_storm__chunk_02") == "Talos Weathering Storm §2"
+
     for bundle, only_surviving in ((grounded_bundle, True), (baseline_bundle, False)):
         table_html, row_count = build_comparison_table_html(bundle, only_surviving=only_surviving)
         assert row_count > 0
         assert "table-layout:fixed" in table_html
         assert "white-space:normal" in table_html
+        assert "white-space:nowrap" in table_html
         assert "overflow-wrap:break-word" in table_html
         assert "font-size:0.82rem" in table_html
+        assert ">Source Receipt<" in table_html
+        assert ">Confidence<" in table_html
+        assert "Probability True" not in table_html
         assert "<strong" in table_html
         assert "__chunk_" not in table_html
         assert "authoring_agency_confirmed" not in table_html
@@ -203,3 +215,14 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
         assert "\n\n" not in table_html
         assert "<svg" not in table_html
         assert not any(line.startswith("    ") for line in table_html.splitlines())
+
+    limited_html, limited_n = build_comparison_table_html(grounded_bundle, only_surviving=True, max_rows=2)
+    assert 1 <= limited_n <= 2
+    assert limited_html.count("<tr>") <= 3  # 1 header row + up to 2 data rows
+
+    cat_target = grounded_bundle.claims[0].category
+    cat_html, cat_n = build_comparison_table_html(
+        grounded_bundle, only_surviving=False, category_filter=cat_target
+    )
+    assert cat_n >= 1
+    assert "<table" in cat_html
