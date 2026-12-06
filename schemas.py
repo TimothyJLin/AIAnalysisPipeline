@@ -31,6 +31,35 @@ LEGACY_CATEGORY_MAP: dict[str, str] = {
     "victimology": "victimology_targeting",
 }
 
+# Near-miss labels a model sometimes returns instead of the official ones (seen in the first live
+# baseline run). Mapped rather than crashing; anything else still fails validation.
+NEAR_MISS_CATEGORY_MAP: dict[str, str] = {
+    "intent": "strategic_intent",
+    "strategic": "strategic_intent",
+    "initial_access": "initial_access_exploitation",
+    "exploitation": "initial_access_exploitation",
+    "tradecraft": "operational_tradecraft_ttps",
+    "ttps": "operational_tradecraft_ttps",
+    "infrastructure": "infrastructure_resources",
+    "capacity_tier": "infrastructure_resources",
+    "operational_capacity": "infrastructure_resources",
+    "targeting": "victimology_targeting",
+    "victimology": "victimology_targeting",
+    "evidence_gap": "evidence_gaps_constraints",
+    "evidence_gaps": "evidence_gaps_constraints",
+    "gaps": "evidence_gaps_constraints",
+}
+NEAR_MISS_HEDGING_MAP: dict[str, str] = {
+    "none": "unspecified",
+    "media_relayed": "unspecified",
+    "hedged": "likely",
+    "speculative": "roughly_even",
+    "possible": "roughly_even",
+    "confirmed": "confirmed_observed",
+    "observed": "confirmed_observed",
+    "high_confidence": "almost_certain",
+    "probable": "likely",
+}
 SourceAttribution = Literal[
     "authoring_agency_confirmed",
     "industry_partner_reported",
@@ -82,8 +111,17 @@ class AtomicClaim(BaseModel):
             return data
         payload = dict(data)
         raw_cat = payload.get("category")
-        if isinstance(raw_cat, str) and raw_cat in LEGACY_CATEGORY_MAP:
-            payload["category"] = LEGACY_CATEGORY_MAP[raw_cat]
+        if isinstance(raw_cat, str):
+            key = raw_cat.strip().lower()
+            if key in LEGACY_CATEGORY_MAP:
+                payload["category"] = LEGACY_CATEGORY_MAP[key]
+            elif key in NEAR_MISS_CATEGORY_MAP:
+                payload["category"] = NEAR_MISS_CATEGORY_MAP[key]
+        raw_hedge = payload.get("source_hedging")
+        if isinstance(raw_hedge, str):
+            hkey = raw_hedge.strip().lower()
+            if hkey in NEAR_MISS_HEDGING_MAP:
+                payload["source_hedging"] = NEAR_MISS_HEDGING_MAP[hkey]
 
         receipts = payload.get("receipts")
         doc_id = str(payload.get("doc_id") or "")
