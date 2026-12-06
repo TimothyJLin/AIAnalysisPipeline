@@ -224,7 +224,9 @@ def extract_all_claims_with_stats(
     seen_ids: set[str] = set()
     skipped_chunks = 0
 
-    for chunk in chunks:
+    for n, chunk in enumerate(chunks, start=1):
+        if n % 25 == 0 or n == len(chunks):
+            print(f"  [Stage 1] chunk {n}/{len(chunks)} | claims so far: {len(all_claims)}", flush=True)
         skip, _ = is_non_capability_chunk(chunk, actor)
         if skip:
             skipped_chunks += 1

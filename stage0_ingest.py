@@ -371,6 +371,9 @@ def ingest_directory(input_dir: Path, llm: LLMBackend) -> list[ContextualChunk]:
         raise FileNotFoundError(f"No source files to ingest in {input_dir}.")
 
     all_chunks: list[ContextualChunk] = []
-    for path in files:
-        all_chunks.extend(ingest_file(path, llm))
+    for i, path in enumerate(files, start=1):
+        print(f"  [Stage 0] ({i}/{len(files)}) {path.name} ...", flush=True)
+        file_chunks = ingest_file(path, llm)
+        all_chunks.extend(file_chunks)
+        print(f"            -> {len(file_chunks)} chunks (total {len(all_chunks)})", flush=True)
     return all_chunks

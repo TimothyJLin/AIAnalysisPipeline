@@ -127,7 +127,9 @@ class BaseValidator(ABC):
     ) -> list[ValidationResult]:
         """Validate each claim independently against only the chunks cited by its receipts."""
         results: list[ValidationResult] = []
-        for claim in claims:
+        for n, claim in enumerate(claims, start=1):
+            if n % 5 == 0 or n == len(claims):
+                print(f"  [Stage 3] claim {n}/{len(claims)}", flush=True)
             det = det_details[claim.claim_id]
             cited_chunks: list[ContextualChunk] = []
             seen_cids: set[str] = set()

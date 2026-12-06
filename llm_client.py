@@ -480,7 +480,9 @@ class LiteLLMBackend:
             "Return JSON: {\"profile_markdown\": str, \"claims\": [...AtomicClaim], "
             "\"naive_confidences\": {claim_id: float}}."
         )
-        user_prompt = f"Target Actor: {actor}\n\nAdvisories:\n{combined_text[:28000]}"
+        # The whole frozen corpus (~60k tokens) fits in context. The earlier [:28000] cut meant the
+        # baseline saw only part of S01 and none of S02-S10, which made the comparison unfair.
+        user_prompt = f"Target Actor: {actor}\n\nAdvisories:\n{combined_text}"
         return self._complete_structured(
             model, system_prompt, user_prompt, NaiveBaselineOutput, temperature=0.2
         )
