@@ -55,6 +55,7 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "_render_pipeline_section_header" in source
     assert "_render_macro_banner" in source
     assert "_render_stage_section_card" in source
+    assert "font-size:0.82rem" in source
     assert "Relevance Classifier & Claim Extractor" in source
     assert "Entailment Classifier & Confidence Calibrator" in source
 
@@ -180,9 +181,9 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
     c13_html, c13_matched = format_paragraph_with_bold_quote(long_chunk13, chunk13_quote)
     assert c13_matched is True
     assert "<strong" in c13_html
-    assert "Example exploited CVEs, ordered by year, include:" not in c13_html
+    assert "Exploitation of zero-day vulnerabilities has not been observed to date." in c13_html
     plain_c13 = _html.unescape(_re.sub(r"<[^>]+>", "", c13_html))
-    assert len(plain_c13) < 420
+    assert len(plain_c13) >= 500
 
     mock_llm = MockCTILLMClient()
     grounded_bundle = run_grounded(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
@@ -194,6 +195,7 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
         assert "table-layout:fixed" in table_html
         assert "white-space:normal" in table_html
         assert "overflow-wrap:break-word" in table_html
+        assert "font-size:0.82rem" in table_html
         assert "<strong" in table_html
         assert "__chunk_" not in table_html
         assert "authoring_agency_confirmed" not in table_html
