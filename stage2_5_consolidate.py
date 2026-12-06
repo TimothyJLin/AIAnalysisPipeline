@@ -79,6 +79,7 @@ def _cluster_indices_tfidf(
     texts: list[str],
     n_clusters: int | None = None,
     distance_threshold: float | None = None,
+    linkage: str = "average",
 ) -> list[list[int]]:
     """Cluster short claim texts via TF-IDF cosine distance using AgglomerativeClustering."""
     n = len(texts)
@@ -102,7 +103,7 @@ def _cluster_indices_tfidf(
         model = AgglomerativeClustering(
             n_clusters=k,
             metric="precomputed",
-            linkage="average",
+            linkage=linkage,
         )
     else:
         thresh = distance_threshold if distance_threshold is not None else 0.55
@@ -110,7 +111,7 @@ def _cluster_indices_tfidf(
             n_clusters=None,
             distance_threshold=thresh,
             metric="precomputed",
-            linkage="average",
+            linkage=linkage,
         )
 
     labels = model.fit_predict(dist)
@@ -242,6 +243,99 @@ def _dominant_mitre_id(cluster_claims: list[AtomicClaim]) -> str | None:
     return max(counts.keys(), key=lambda m: counts[m])
 
 
+def _hedge_caution(claim: AtomicClaim) -> int:
+    """Lower = more cautious. 'unspecified' sorts last so a stated hedge always wins."""
+    rank = config.HEDGING_RANK.get(claim.source_hedging, 0)
+    return 99 if rank == 0 else rank
+
+
+def _pick_representative(
+    cluster_claims: list[AtomicClaim],
+    det_details: dict[str, DeterministicCheckDetail],
+) -> AtomicClaim:
+    """Most cautious hedge first, then an exact-quote receipt, then the shortest (most atomic) wording."""
+
+    def key(c: AtomicClaim) -> tuple[int, int, int]:
+        det = det_details.get(c.claim_id)
+        exact = 0 if (det is not None and getattr(det, "quote_exact", False)) else 1
+        return (_hedge_caution(c), exact, len(c.claim_text))
+
+    return min(cluster_claims, key=key)
+
+
+def _receipts_anchor_first(
+    anchor: AtomicClaim,
+    cluster_claims: list[AtomicClaim],
+    max_receipts: int,
+) -> list[SourceReceipt]:
+    """Anchor's own receipts first (they support its exact wording), then corroborating ones from duplicates."""
+    out: list[SourceReceipt] = []
+    seen: set[str] = set()
+    others = [c for c in cluster_claims if c is not anchor]
+    # Prefer corroboration from documents the anchor does not already cite.
+    anchor_docs = {r.doc_id for r in anchor.all_receipts()}
+    extra = [r for c in others for r in c.all_receipts()]
+    extra.sort(key=lambda r: (r.doc_id in anchor_docs, -_ATTRIBUTION_PRIORITY.get(r.source_attribution, 0)))
+    for r in list(anchor.all_receipts()) + extra:
+        norm_q = re.sub(r"\s+", " ", r.verbatim_quote).strip().lower()
+        if not norm_q or norm_q in seen:
+            continue
+        seen.add(norm_q)
+        out.append(r)
+        if len(out) >= max_receipts:
+            break
+    return out
+
+
+def dedupe_claims(
+    surviving: list[AtomicClaim],
+    det_details: dict[str, DeterministicCheckDetail],
+    actor: str,
+    similarity: float = config.DEDUPE_SIMILARITY,
+    max_receipts: int = config.MAX_RECEIPTS_PER_CLAIM,
+) -> list[AtomicClaim]:
+    """Merge only near-duplicate claims (same category, every pair >= `similarity`).
+
+    No LLM rewrite: each merged claim keeps one original claim's text and hedge word-for-word,
+    so the checker grades wording that came straight out of a single chunk.
+    """
+    by_cat: dict[ClaimCategory, list[AtomicClaim]] = defaultdict(list)
+    for c in surviving:
+        by_cat[c.category].append(c)
+
+    out: list[AtomicClaim] = []
+    idx = 0
+    for cat_claims in by_cat.values():
+        groups = _cluster_indices_tfidf(
+            [c.claim_text for c in cat_claims],
+            distance_threshold=1.0 - similarity,
+            linkage="complete",
+        )
+        for idxs in groups:
+            cluster_claims = [cat_claims[i] for i in idxs]
+            anchor = _pick_representative(cluster_claims, det_details)
+            receipts = _receipts_anchor_first(anchor, cluster_claims, max_receipts)
+            if not receipts:
+                continue
+            idx += 1
+            primary = receipts[0]
+            out.append(
+                AtomicClaim(
+                    claim_id=f"cap_{idx:03d}",
+                    actor=anchor.actor or actor,
+                    category=anchor.category,
+                    claim_text=anchor.claim_text,
+                    source_hedging=anchor.source_hedging,
+                    mitre_id=anchor.mitre_id,
+                    receipts=receipts,
+                    doc_id=primary.doc_id,
+                    chunk_id=primary.chunk_id,
+                    verbatim_quote=primary.verbatim_quote,
+                )
+            )
+    return out
+
+
 def consolidate_claims(
     claims: list[AtomicClaim],
     det_details: dict[str, DeterministicCheckDetail],
@@ -250,8 +344,10 @@ def consolidate_claims(
     target_min: int = config.CONSOLIDATED_MIN_CLAIMS,
     target_max: int = config.CONSOLIDATED_MAX_CLAIMS,
     max_receipts: int = config.MAX_RECEIPTS_PER_CLAIM,
+    mode: str | None = None,
 ) -> list[AtomicClaim]:
-    """Merge Stage-2-surviving claims across chunks into 25-40 multi-receipt capability claims."""
+    """Stage 2.5. Mode comes from config.MERGE_MODE unless given: "dedupe" | "off" | "llm"."""
+    mode = (mode or config.MERGE_MODE).lower()
     surviving = [
         c
         for c in claims
@@ -259,6 +355,13 @@ def consolidate_claims(
     ]
     if not surviving:
         return []
+
+    if mode == "off":
+        return list(surviving)
+    if mode == "dedupe":
+        return dedupe_claims(surviving, det_details, actor, max_receipts=max_receipts)
+    if mode != "llm":
+        raise ValueError(f"Unknown CTI_MERGE_MODE '{mode}' (use dedupe, off, or llm)")
 
     clusters = _build_initial_clusters(
         surviving=surviving,

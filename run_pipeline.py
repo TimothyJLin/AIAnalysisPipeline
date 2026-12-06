@@ -132,7 +132,7 @@ def run_grounded(
     det_pass_count = sum(1 for d in raw_det_details.values() if d.deterministic_pass)
     print(f"  -> Deterministic pass: {det_pass_count}/{len(pruned_claims)}.")
 
-    print("[Stage 2.5] Consolidating surviving claims across chunks into dossier-grade capabilities ...")
+    print(f"[Stage 2.5] Merging surviving claims (CTI_MERGE_MODE={config.MERGE_MODE}) ...")
     claims = consolidate_claims(
         claims=pruned_claims,
         det_details=raw_det_details,
@@ -140,7 +140,7 @@ def run_grounded(
         llm=llm,
     )
     det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index, attribution)
-    print(f"  -> Consolidated into {len(claims)} multi-receipt capability claims.")
+    print(f"  -> {det_pass_count} claims in, {len(claims)} claims out to the AI checker.")
 
     print(
         f"[Stage 3] Validating isolated consolidated claims via {validator_kind} validator "
@@ -166,6 +166,7 @@ def run_grounded(
         raw_claims_count=len(raw_claims),
         post_stage2_claims_count=det_pass_count,
         consolidated_claims_count=len(claims),
+        merge_mode=config.MERGE_MODE,
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,

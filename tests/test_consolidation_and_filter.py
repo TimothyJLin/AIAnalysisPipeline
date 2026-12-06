@@ -186,6 +186,7 @@ def test_stage2_pruning_and_stage2_5_consolidation_range(tmp_path: Path) -> None
         det_details=synthetic_det,
         actor="Salt Typhoon",
         llm=MockCTILLMClient(),
+        mode="llm",
     )
     assert config.CONSOLIDATED_MIN_CLAIMS <= len(consolidated) <= config.CONSOLIDATED_MAX_CLAIMS
     assert all(1 <= len(c.all_receipts()) <= config.MAX_RECEIPTS_PER_CLAIM for c in consolidated)
@@ -254,3 +255,42 @@ def test_stage3_catches_consolidation_scope_exaggeration_and_stage4_five_section
         assert heading in md
     assert "[s01, s01__c1]" in md
     assert "[s06, s06__c2]" in md
+
+
+def test_merge_modes_dedupe_keeps_original_wording_and_off_passes_through() -> None:
+    from schemas import AtomicClaim, DeterministicCheckDetail, SourceReceipt
+
+    def mk(cid: str, text: str, hedge: str, doc: str, quote: str) -> AtomicClaim:
+        r = SourceReceipt(doc_id=doc, chunk_id=f"{doc}_c1", verbatim_quote=quote)
+        return AtomicClaim(
+            claim_id=cid, actor="Salt Typhoon", category="initial_access_exploitation",
+            claim_text=text, source_hedging=hedge, mitre_id=None, receipts=[r],
+            doc_id=doc, chunk_id=r.chunk_id, verbatim_quote=quote,
+        )
+
+    claims = [
+        mk("a", "Salt Typhoon exploited Cisco IOS XE CVE-2023-20198 on edge routers.", "confirmed_observed", "S01", "exploited CVE-2023-20198 in Cisco IOS XE"),
+        mk("b", "Salt Typhoon likely exploited Cisco IOS XE CVE-2023-20198 on edge routers.", "likely", "S04", "likely exploited CVE-2023-20198 against IOS XE"),
+        mk("c", "The actor modified router ACLs to whitelist attacker IP addresses.", "confirmed_observed", "S01", "modified ACLs to add IP addresses"),
+    ]
+    det = {
+        c.claim_id: DeterministicCheckDetail(
+            claim_id=c.claim_id, quote_partial_ratio=100.0, quote_pass=True, quote_exact=True,
+            mitre_valid=True, actor_alias_pass=True, deterministic_pass=True,
+            valid_receipt_count=1, total_receipt_count=1,
+        )
+        for c in claims
+    }
+    llm = MockCTILLMClient()
+    off = consolidate_claims(claims, det, "Salt Typhoon", llm, mode="off")
+    assert [c.claim_id for c in off] == ["a", "b", "c"]
+
+    deduped = consolidate_claims(claims, det, "Salt Typhoon", llm, mode="dedupe")
+    assert len(deduped) == 2
+    texts = {c.claim_text for c in deduped}
+    # Near-duplicates collapse onto the more cautious wording, verbatim, with both sources attached.
+    assert claims[1].claim_text in texts and claims[2].claim_text in texts
+    merged = next(c for c in deduped if c.claim_text == claims[1].claim_text)
+    assert merged.source_hedging == "likely"
+    assert merged.receipts[0].doc_id == "S04"
+    assert {r.doc_id for r in merged.all_receipts()} == {"S01", "S04"}

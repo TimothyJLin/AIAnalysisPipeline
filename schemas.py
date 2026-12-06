@@ -250,6 +250,7 @@ class PipelineRunBundle(BaseModel):
     generator_model: str = ""
     validator_model: str = ""
     corpus_dir: str = ""
+    merge_mode: str = ""
     total_chunks: int = 0
     skipped_chunks: int = 0
     raw_claims_count: int = 0

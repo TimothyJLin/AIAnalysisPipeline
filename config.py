@@ -40,7 +40,7 @@ TARGET_TEST_ACTOR = os.getenv("CTI_TARGET_ACTOR", "Salt Typhoon")
 # Deterministic & Calibration Thresholds
 QUOTE_FUZZY_THRESHOLD = 92.0
 MIN_QUOTE_CHARS = 15
-VALIDATOR_K_SAMPLES = 5
+VALIDATOR_K_SAMPLES = int(os.getenv("CTI_VALIDATOR_K", "5"))
 SURVIVAL_PROB_THRESHOLD = 0.70
 MAX_CHUNK_CHARS = 2200
 # Chunks shorter than this are merged with the next one from the same document (stage 0).
@@ -51,6 +51,13 @@ ECE_NUM_BINS = 10
 MAX_CLAIMS_PER_CHUNK = 3
 CONSOLIDATED_MIN_CLAIMS = 25
 CONSOLIDATED_MAX_CLAIMS = 40
+# Stage 2.5 merge mode (env CTI_MERGE_MODE):
+#   "dedupe" (default) - merge only near-duplicate claims; keep one original claim's wording, no LLM rewrite
+#   "off"              - no merging; every claim that passed the code check goes to the AI checker
+#   "llm"              - original behaviour: force 25-40 clusters and have the LLM rewrite each merged claim
+MERGE_MODE = os.getenv("CTI_MERGE_MODE", "dedupe").strip().lower()
+# Two claims count as near-duplicates when TF-IDF cosine similarity >= this (same category only).
+DEDUPE_SIMILARITY = float(os.getenv("CTI_DEDUPE_SIMILARITY", "0.6"))
 MAX_RECEIPTS_PER_CLAIM = 3
 
 

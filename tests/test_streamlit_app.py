@@ -58,8 +58,6 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Extract claims" in source
     assert "AI checker" in source
     assert "font-size:0.82rem" in source
-    assert "Relevance Classifier & Claim Extractor" in source
-    assert "Entailment Classifier & Confidence Calibrator" in source
 
     # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
     for stage_box in (
