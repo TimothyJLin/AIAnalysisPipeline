@@ -220,6 +220,15 @@ class DeterministicCheckDetail(BaseModel):
     contested_alias: bool = False
     valid_receipt_count: int = 0
     total_receipt_count: int = 0
+    # Hedge check: is the claim stated more certainly than its source?
+    #   "ok" | "flag" (only the surrounding sentence hedges) | "fail" (the quote itself hedges)
+    hedge_check: str = ""
+    source_hedge_level: str = ""
+    claim_hedge_level: str = ""
+    # Vendor-name check: every valid receipt comes from reporting that uses a contested vendor name
+    # (e.g. Trend Micro's "Earth Estries"), never from a source that says Salt Typhoon.
+    vendor_name_only: bool = False
+    reported_names: list[str] = Field(default_factory=list)
 
 
 class ValidationResult(BaseModel):
@@ -251,6 +260,12 @@ class PipelineRunBundle(BaseModel):
     validator_model: str = ""
     corpus_dir: str = ""
     merge_mode: str = ""
+    # Baseline only: did each claim cite the document its quote comes from? (stage4.baseline_citation_report)
+    citation_checks: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    citation_summary: dict[str, int] = Field(default_factory=dict)
+    # Grounded only: Stage 4.5 sentence-by-sentence final check of the written assessment.
+    final_check: list[dict[str, Any]] = Field(default_factory=list)
+    final_check_summary: dict[str, int] = Field(default_factory=dict)
     total_chunks: int = 0
     skipped_chunks: int = 0
     raw_claims_count: int = 0

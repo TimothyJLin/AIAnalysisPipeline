@@ -239,6 +239,141 @@ def resolve_actor_check(
     return False, "failed", contested
 
 
+# ---------------------------------------------------------------------------------------------
+# Hedge check: catch claims stated more certainly than the source (e.g. "likely" -> "confirmed").
+# Levels follow ICD 203 ranks in config.HEDGING_RANK (5 = stated as fact ... 1 = unlikely).
+# Unambiguous epistemic cues can fail a claim when they sit inside its own quote. Modal verbs
+# (may/might/could) are often about capability ("could allow attackers"), so they only flag.
+_HEDGE_CUES: list[tuple[int, str]] = [
+    (4, r"assess(?:es|ed)? (?:with|at) high confidence"),
+    (4, r"almost certain(?:ly)?"),
+    (4, r"(?:with |at )?high confidence"),
+    (4, r"highly likely"),
+    (1, r"(?:with |at )?low confidence"),
+    (1, r"unlikely"),
+    (1, r"improbable"),
+    (3, r"(?:with |at )?moderate confidence"),
+    (3, r"likely"),
+    (3, r"probabl[ey]"),
+    (3, r"suspected"),
+    (3, r"believed?|believes"),
+    (3, r"assess(?:es|ed)?"),
+    (3, r"appears? to|appeared to"),
+    (2, r"possibly"),
+    (2, r"roughly even"),
+    (2, r"suggests?|suggested"),
+]
+_MODAL_CUES: list[tuple[int, str]] = [(2, r"may(?!\s+\d)"), (2, r"might"), (2, r"could"), (2, r"possible")]
+_LEVEL_NAME = {5: "stated_as_fact", 4: "almost_certain", 3: "likely", 2: "roughly_even", 1: "unlikely"}
+
+
+def hedge_level(text: str, include_modals: bool = False) -> int:
+    """Most cautious ICD 203 level signalled in text (5 = no hedge, stated as fact)."""
+    t = _norm(text)
+    # Remove month names so "May 2024" is not read as the modal verb "may".
+    t = re.sub(r"\bmay\s+(?=\d)|\b\d{1,2}\s+may\b", " ", t)
+    found: list[int] = []
+    for level, pat in _HEDGE_CUES + (_MODAL_CUES if include_modals else []):
+        rx = re.compile(r"\b" + pat + r"\b")
+        if rx.search(t):
+            found.append(level)
+            t = rx.sub(" ", t)  # longer phrases first, so "high confidence" does not also count as "assess"
+    return min(found) if found else 5
+
+
+def _claim_level(claim: AtomicClaim) -> int:
+    rank = config.HEDGING_RANK.get(claim.source_hedging, 0)
+    return rank if rank > 0 else hedge_level(claim.claim_text, include_modals=True)
+
+
+def _quote_context(quote: str, raw_text: str) -> str:
+    """The sentence(s) around the quote plus the sentence before (e.g. 'We assess that ...')."""
+    text = re.sub(r"\s+", " ", raw_text)
+    q = re.sub(r"\s+", " ", quote).strip()
+    if not q:
+        return ""
+    idx = text.lower().find(q.lower())
+    if idx == -1:
+        al = fuzz.partial_ratio_alignment(q.lower(), text.lower())
+        if al is None or al.score < config.QUOTE_FUZZY_THRESHOLD:
+            return ""
+        idx, end = al.dest_start, al.dest_end
+    else:
+        end = idx + len(q)
+    starts = [0] + [m.end() for m in re.finditer(r"[.!?]\s+", text)]
+    before = [p for p in starts if p <= idx]
+    begin = before[-2] if len(before) >= 2 else 0
+    after = re.search(r"[.!?](\s|$)", text[end:])
+    stop = end + after.end() if after else len(text)
+    return text[begin:stop]
+
+
+def check_hedge(claim: AtomicClaim, receipts: list[SourceReceipt], chunks_by_id: dict[str, ContextualChunk]) -> tuple[str, int, int]:
+    """Return (outcome, source_level, claim_level). outcome: ok | flag | fail.
+
+    fail: no receipt's own quote is as certain as the claim (every quote hedges below it).
+    flag: the quotes are fine, but the surrounding sentence hedges below it (worth a human look).
+    """
+    c_level = _claim_level(claim)
+    if not receipts:
+        return "ok", 5, c_level
+    quote_levels = [hedge_level(r.verbatim_quote) for r in receipts]
+    if c_level > max(quote_levels):
+        return "fail", max(quote_levels), c_level
+    ctx_levels = []
+    for r in receipts:
+        ch = chunks_by_id.get(r.chunk_id)
+        ctx = _quote_context(r.verbatim_quote, ch.raw_text) if ch else r.verbatim_quote
+        # Context uses unambiguous cues only; modal verbs there are mostly about capability.
+        ctx_levels.append(hedge_level(ctx or r.verbatim_quote))
+    if c_level > max(ctx_levels):
+        return "flag", max(ctx_levels), c_level
+    return "ok", max(quote_levels), c_level
+
+
+def reported_alias_names(actor: str, raw_text: str) -> list[str]:
+    """Alias names (other than the actor's own name) that appear in the passage."""
+    hay = _norm(raw_text)
+    return sorted({a for a in config.ACTOR_ALIASES.get(actor, []) if a != actor.lower() and a in hay})
+
+
+def _apply_hedge_and_vendor(
+    detail: DeterministicCheckDetail,
+    claim: AtomicClaim,
+    receipts: list[SourceReceipt],
+    chunks_by_id: dict[str, ContextualChunk],
+    attribution_by_doc: dict[str, str],
+) -> DeterministicCheckDetail:
+    outcome, s_level, c_level = check_hedge(claim, receipts, chunks_by_id)
+    names: set[str] = set()
+    contested_flags: list[bool] = []
+    for r in receipts:
+        ch = chunks_by_id.get(r.chunk_id)
+        raw = ch.raw_text if ch else ""
+        names.update(reported_alias_names(claim.actor, raw))
+        names_target = claim.actor.lower() in _norm(raw)
+        contested_flags.append(attribution_by_doc.get(r.doc_id, "unknown") == "contested" and not names_target)
+    vendor_only = bool(contested_flags) and all(contested_flags)
+    update: dict = {
+        "hedge_check": outcome,
+        "source_hedge_level": _LEVEL_NAME.get(s_level, str(s_level)),
+        "claim_hedge_level": _LEVEL_NAME.get(c_level, str(c_level)),
+        "vendor_name_only": vendor_only,
+        "reported_names": sorted(names),
+    }
+    if outcome == "fail" and detail.deterministic_pass:
+        update["deterministic_pass"] = False
+        update["notes"] = (
+            f"hedge upgrade: claim is '{update['claim_hedge_level']}' but its quote only says "
+            f"'{update['source_hedge_level']}'"
+        )
+    elif outcome == "flag":
+        update["notes"] = (detail.notes + " | " if detail.notes else "") + (
+            f"hedge flag: surrounding text is '{update['source_hedge_level']}', claim is '{update['claim_hedge_level']}'"
+        )
+    return detail.model_copy(update=update)
+
+
 def check_claim_deterministic(
     claim: AtomicClaim,
     chunk: ContextualChunk | None,
@@ -282,7 +417,7 @@ def check_claim_deterministic(
     if not actor_alias_pass:
         failures.append(f"actor/alias for '{claim.actor}' missing from chunk")
 
-    return DeterministicCheckDetail(
+    detail = DeterministicCheckDetail(
         claim_id=claim.claim_id,
         quote_partial_ratio=round(quote_score, 2),
         quote_pass=quote_pass,
@@ -295,6 +430,10 @@ def check_claim_deterministic(
         contested_alias=contested,
         valid_receipt_count=1 if deterministic_pass else 0,
         total_receipt_count=1,
+    )
+    receipt = SourceReceipt(doc_id=claim.doc_id, chunk_id=chunk.chunk_id, verbatim_quote=claim.verbatim_quote)
+    return _apply_hedge_and_vendor(
+        detail, claim, [receipt] if quote_pass else [], {chunk.chunk_id: chunk}, {claim.doc_id: attribution}
     )
 
 
@@ -380,7 +519,7 @@ def audit_and_prune_claim_receipts(
     elif len(valid_receipts) < len(receipts):
         notes = f"Kept {len(valid_receipts)}/{len(receipts)} valid receipts (dropped invalid receipts)."
 
-    return pruned_claim, DeterministicCheckDetail(
+    detail = DeterministicCheckDetail(
         claim_id=claim.claim_id,
         quote_partial_ratio=round(best_score, 2),
         quote_pass=len(valid_receipts) > 0,
@@ -394,6 +533,7 @@ def audit_and_prune_claim_receipts(
         valid_receipt_count=len(valid_receipts),
         total_receipt_count=len(receipts),
     )
+    return pruned_claim, _apply_hedge_and_vendor(detail, pruned_claim, valid_receipts, chunks_by_id, attr_map)
 
 
 def run_deterministic_checks(

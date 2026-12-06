@@ -413,27 +413,69 @@ def _softmax_3way(logits: np.ndarray) -> np.ndarray:
     return exps / denom
 
 
+_NLI_LOAD_ERRORS: dict[str, str] = {}
+
+NLI_FIX_HINT = (
+    "Fix: run  .venv\\Scripts\\python.exe -m pip install sentencepiece protobuf sentence-transformers  "
+    "and make sure the first run can reach huggingface.co to download the model. "
+    "To deliberately use the word-overlap stand-in instead, set CTI_OFFLINE_NLI=1."
+)
+
+
+def nli_offline_requested() -> bool:
+    return os.getenv("CTI_OFFLINE_NLI", "0") == "1"
+
+
 def get_nli_cross_encoder(model_id: str = NLI_CROSS_ENCODER_MODEL_ID) -> Any | None:
-    """Lazily load and cache a frozen sentence-transformers CrossEncoder singleton."""
-    if os.getenv("CTI_OFFLINE_NLI", "0") == "1":
+    """Lazily load and cache a frozen sentence-transformers CrossEncoder singleton.
+
+    Returns None when CTI_OFFLINE_NLI=1 or loading failed. A failure is printed once with the
+    real error and remembered in _NLI_LOAD_ERRORS (see nli_scorer_status / require_nli_model).
+    """
+    if nli_offline_requested():
         return None
     if model_id in _NLI_MODEL_SINGLETON:
         return _NLI_MODEL_SINGLETON[model_id]
 
     try:
         from sentence_transformers import CrossEncoder
-    except Exception:
-        _NLI_MODEL_SINGLETON[model_id] = None
-        return None
 
-    try:
         encoder = CrossEncoder(model_id)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - report every failure, then fall back
+        msg = f"{type(exc).__name__}: {exc}".strip()
+        _NLI_LOAD_ERRORS[model_id] = msg[:500]
         _NLI_MODEL_SINGLETON[model_id] = None
+        print(
+            f"[NLI WARNING] Could not load {model_id} -> scores will come from the word-overlap "
+            f"stand-in, NOT the real model.\n  Error: {msg[:300]}\n  {NLI_FIX_HINT}",
+            flush=True,
+        )
         return None
 
+    _NLI_LOAD_ERRORS.pop(model_id, None)
     _NLI_MODEL_SINGLETON[model_id] = encoder
     return encoder
+
+
+def nli_scorer_status(model_id: str = NLI_CROSS_ENCODER_MODEL_ID) -> str:
+    """Which scorer produced NLI numbers: 'cross_encoder:<id>', 'offline_stand_in (...)'."""
+    if nli_offline_requested():
+        return "offline_stand_in (CTI_OFFLINE_NLI=1)"
+    encoder = get_nli_cross_encoder(model_id)
+    if encoder is not None:
+        return f"cross_encoder:{model_id}"
+    return f"offline_stand_in (load failed: {_NLI_LOAD_ERRORS.get(model_id, 'unknown error')})"
+
+
+def require_nli_model(model_id: str = NLI_CROSS_ENCODER_MODEL_ID) -> str:
+    """Stop with a clear error if the real NLI model cannot load (unless CTI_OFFLINE_NLI=1)."""
+    status = nli_scorer_status(model_id)
+    if status.startswith("offline_stand_in (load failed"):
+        raise RuntimeError(
+            f"The NLI model {model_id} did not load, so NLI scores would silently come from a "
+            f"word-overlap stand-in.\n  Error: {_NLI_LOAD_ERRORS.get(model_id)}\n  {NLI_FIX_HINT}"
+        )
+    return status
 
 
 def _offline_nli_probs(premise: str, hypothesis: str) -> tuple[float, float, float]:
@@ -659,6 +701,10 @@ class FrozenNLICrossEncoderValidator(BaseValidator):
     ) -> None:
         self.model_id = model_id
         self.nli_scorer = nli_scorer
+        # Refuse to run on the silent word-overlap stand-in unless it was asked for.
+        self.nli_status = (
+            "custom_scorer" if nli_scorer is not None else require_nli_model(model_id)
+        )
 
     def _validate_against_chunks(
         self,

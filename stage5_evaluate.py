@@ -783,11 +783,13 @@ def run_brier_calibrator_from_human_csv(
     l2_reg: float = 1e-2,
 ) -> dict[str, Any] | None:
     """Build (X, y_binary) from human-labeled claims in CSV and run fit_predict_brier_calibrator."""
-    from stage3_validate import extract_calibration_features
+    from stage3_validate import extract_calibration_features, require_nli_model
 
     human_labels = load_human_eval_labels(csv_path)
     if not human_labels:
         return None
+    # The calibrator's main feature is the NLI score: stop rather than fit it on the stand-in.
+    nli_status = require_nli_model()
 
     claim_lookup: dict[tuple[str, str], tuple[PipelineRunBundle, AtomicClaim]] = {}
     chunk_lookup: dict[tuple[str, str], str] = {}
@@ -824,4 +826,7 @@ def run_brier_calibrator_from_human_csv(
     y_arr = np.asarray(targets, dtype=float)
     if min(int(np.sum(y_arr >= 0.5)), int(np.sum(y_arr < 0.5))) < 2:
         return None
-    return fit_predict_brier_calibrator(np.vstack(features), y_arr, n_splits=n_splits, l2_reg=l2_reg)
+    result = fit_predict_brier_calibrator(np.vstack(features), y_arr, n_splits=n_splits, l2_reg=l2_reg)
+    if isinstance(result, dict):
+        result["nli_scorer"] = nli_status
+    return result

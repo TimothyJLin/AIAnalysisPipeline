@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections import defaultdict
 import re
 
 from rapidfuzz import fuzz
@@ -11,6 +12,7 @@ import config
 from llm_client import LLMBackend
 from schemas import (
     AtomicClaim,
+    DeterministicCheckDetail,
     ContextualChunk,
     PipelineRunBundle,
     SourceReceipt,
@@ -35,10 +37,42 @@ def filter_surviving_claims(
     return surviving
 
 
+def vendor_label(
+    claim: AtomicClaim,
+    det: DeterministicCheckDetail | None,
+    doc_meta: dict[str, dict[str, str]] | None = None,
+) -> str | None:
+    """Attribution label for claims resting only on vendor reporting under a contested name.
+
+    e.g. "Reported by Trend Micro under the name Earth Estries" -- these sources do not
+    themselves say Salt Typhoon, so the assessment must not state the claim flatly.
+    """
+    if det is None or not det.vendor_name_only:
+        return None
+    doc_meta = doc_meta or {}
+    publishers, names = [], []
+    for r in claim.all_receipts():
+        meta = doc_meta.get(r.doc_id, {})
+        pub = meta.get("publisher", "").strip()
+        if pub and pub not in publishers:
+            publishers.append(pub)
+        for n in (meta.get("names_used", "") or "").split(";"):
+            n = n.strip()
+            if n and n.lower() != claim.actor.lower() and n not in names:
+                names.append(n)
+    if not names:
+        names = [n.title() for n in det.reported_names]
+    who = " and ".join(publishers) or "industry reporting"
+    as_names = " / ".join(names) or "a vendor-specific name"
+    return f"Reported by {who} under the name {as_names}"
+
+
 def build_receipts_table(
     surviving_pairs: list[tuple[AtomicClaim, ValidationResult]],
+    labels: dict[str, str] | None = None,
 ) -> str:
     """Format an auditable Markdown receipts table listing all corroborating SourceReceipts."""
+    labels = labels or {}
     lines = [
         "## Verified Source Receipts",
         "",
@@ -49,14 +83,17 @@ def build_receipts_table(
         receipts = claim.all_receipts()
         refs = ", ".join(f"`{r.doc_id}, {r.chunk_id}`" for r in receipts) or f"`{claim.doc_id}, {claim.chunk_id}`"
         quotes_joined = " ; ".join(
-            f"[{r.source_attribution}] \"{re.sub(r'\\s+', ' ', r.verbatim_quote).strip()}\""
+            f"[{r.source_attribution}] \"{re.sub(r'\s+', ' ', r.verbatim_quote).strip()}\""
             for r in receipts
         ).replace("|", "\\|")
         if len(quotes_joined) > 160:
             quotes_joined = quotes_joined[:157] + "..."
         mitre = claim.mitre_id or "-"
+        cid = f"`{claim.claim_id}`"
+        if claim.claim_id in labels:
+            cid += f" ⚠ {labels[claim.claim_id]}"
         lines.append(
-            f"| `{claim.claim_id}` | {claim.category} | `{claim.source_hedging}` | "
+            f"| {cid} | {claim.category} | `{claim.source_hedging}` | "
             f"`{mitre}` | {val.calibrated_prob:.2f} | {refs} | {quotes_joined} |"
         )
     return "\n".join(lines) + "\n"
@@ -66,6 +103,8 @@ def synthesize_grounded_profile(
     actor: str,
     surviving_pairs: list[tuple[AtomicClaim, ValidationResult]],
     llm: LLMBackend,
+    det_details: dict[str, DeterministicCheckDetail] | None = None,
+    doc_meta: dict[str, dict[str, str]] | None = None,
 ) -> str:
     """Synthesize a 5-section executive capability assessment ONLY from surviving claims."""
     if not surviving_pairs:
@@ -74,8 +113,16 @@ def synthesize_grounded_profile(
             "No claims survived deterministic and isolated calibration filtering.\n"
         )
 
-    payload = [
-        {
+    det_details = det_details or {}
+    labels: dict[str, str] = {}
+    for claim, _ in surviving_pairs:
+        lab = vendor_label(claim, det_details.get(claim.claim_id), doc_meta)
+        if lab:
+            labels[claim.claim_id] = lab
+
+    payload = []
+    for claim, val in surviving_pairs:
+        item = {
             "claim_id": claim.claim_id,
             "category": claim.category,
             "claim_text": claim.claim_text,
@@ -87,14 +134,15 @@ def synthesize_grounded_profile(
             "verbatim_quote": claim.primary_quote,
             "receipts": [r.model_dump() for r in claim.all_receipts()],
         }
-        for claim, val in surviving_pairs
-    ]
+        if claim.claim_id in labels:
+            item["attribution_label"] = labels[claim.claim_id]
+        payload.append(item)
     profile_body = llm.synthesize_grounded_profile(
         model=config.GENERATOR_MODEL,
         actor=actor,
         claims_payload=payload,
     ).strip()
-    receipts_table = build_receipts_table(surviving_pairs)
+    receipts_table = build_receipts_table(surviving_pairs, labels)
     return f"{profile_body}\n\n{receipts_table}"
 
 
@@ -116,6 +164,60 @@ def _match_best_chunk(claim: AtomicClaim, chunks: list[ContextualChunk]) -> Cont
     return best_chunk
 
 
+def _normalize_doc_id(doc_id: str, chunks: list[ContextualChunk]) -> str:
+    """Map trivially different spellings of a real doc id (case, whitespace, '.pdf') onto it."""
+    raw = (doc_id or "").strip()
+    known = {ch.doc_id for ch in chunks}
+    if raw in known:
+        return raw
+    probe = re.sub(r"\.(pdf|html?|txt|md)$", "", raw.lower()).strip()
+    for k in known:
+        if k.lower() == probe:
+            return k
+    return raw
+
+
+def baseline_citation_report(
+    claims: list[AtomicClaim],
+    chunks: list[ContextualChunk],
+    threshold: float = config.QUOTE_FUZZY_THRESHOLD,
+) -> tuple[dict[str, dict], dict[str, int]]:
+    """Per claim: did the baseline cite the document its quote actually comes from?
+
+    Outcomes: "correct" (quote found in the cited doc), "wrong_doc" (quote found, but in another
+    doc), "unknown_doc" (cited id is not a corpus doc), "quote_not_found" (quote in no doc).
+    """
+    text_by_doc: dict[str, str] = defaultdict(str)
+    for ch in chunks:
+        text_by_doc[ch.doc_id] += " " + re.sub(r"\s+", " ", ch.raw_text).lower()
+
+    per_claim: dict[str, dict] = {}
+    counts: dict[str, int] = defaultdict(int)
+    for c in claims:
+        quote = re.sub(r"\s+", " ", c.primary_quote or "").strip().lower()
+        cited = c.doc_id
+        scores = {d: float(fuzz.partial_ratio(quote, t)) if quote else 0.0 for d, t in text_by_doc.items()}
+        best_doc = max(scores, key=scores.get) if scores else ""
+        best = scores.get(best_doc, 0.0)
+        if cited not in text_by_doc:
+            outcome = "unknown_doc"
+        elif scores.get(cited, 0.0) >= threshold:
+            outcome = "correct"
+        elif best >= threshold:
+            outcome = "wrong_doc"
+        else:
+            outcome = "quote_not_found"
+        counts[outcome] += 1
+        per_claim[c.claim_id] = {
+            "cited_doc": cited,
+            "outcome": outcome,
+            "score_in_cited_doc": round(scores.get(cited, 0.0), 1),
+            "best_doc": best_doc,
+            "best_score": round(best, 1),
+        }
+    return per_claim, dict(counts)
+
+
 def run_naive_baseline(
     raw_advisories: dict[str, str],
     chunks: list[ContextualChunk],
@@ -134,9 +236,14 @@ def run_naive_baseline(
     naive_probs: dict[str, float] = {}
     for idx, claim in enumerate(baseline_out.claims, start=1):
         cid = claim.claim_id or f"naive_c{idx}"
-        matched = _match_best_chunk(claim, chunks)
-        doc_id = matched.doc_id if matched else claim.doc_id
-        chunk_id = matched.chunk_id if matched else claim.chunk_id
+        # Keep the document the baseline actually cited. Only pick the best chunk INSIDE that
+        # document (the baseline sees whole documents, not chunks). A citation to the wrong or a
+        # non-existent document is left as-is, so the code check and the checker grade it honestly.
+        first = claim.all_receipts()[0] if claim.all_receipts() else None
+        cited_doc = _normalize_doc_id((first.doc_id if first else "") or claim.doc_id, chunks)
+        matched = _match_best_chunk(claim, [ch for ch in chunks if ch.doc_id == cited_doc])
+        doc_id = cited_doc
+        chunk_id = matched.chunk_id if matched else ""
         quote = claim.primary_quote
         receipts = [
             SourceReceipt(

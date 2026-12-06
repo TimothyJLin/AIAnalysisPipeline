@@ -66,6 +66,18 @@ def doc_attribution(corpus_dir: Path) -> dict[str, Attribution]:
     return out
 
 
+def doc_meta(corpus_dir: Path) -> dict[str, dict[str, str]]:
+    """Map doc_id -> {"publisher", "names_used", "attribution"} from the manifest."""
+    return {
+        r["doc_id"]: {
+            "publisher": r.get("publisher", ""),
+            "names_used": r.get("names_used", ""),
+            "attribution": r.get("attribution", ""),
+        }
+        for r in load_manifest(corpus_dir)
+    }
+
+
 def corpus_files(corpus_dir: Path) -> list[Path]:
     """Source files to ingest: supported suffixes, filtered by the manifest when present."""
     if not corpus_dir.exists():

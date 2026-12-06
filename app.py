@@ -19,7 +19,7 @@ import streamlit as st
 from rapidfuzz import fuzz
 
 import config
-from corpus import corpus_files, doc_attribution
+from corpus import corpus_files, doc_attribution, doc_meta
 from llm_client import MockCTILLMClient, get_llm_backend, has_live_api_keys
 from run_pipeline import run_baseline, run_grounded
 from schemas import AtomicClaim, PipelineRunBundle, VerdictLiteral
@@ -37,11 +37,13 @@ from stage3_validate import (
     ZeroShotAPIValidator,
 )
 from stage4_synthesize import (
+    baseline_citation_report,
     build_comparison_table_html,
     filter_surviving_claims,
     run_naive_baseline,
     synthesize_grounded_profile,
 )
+from stage4_5_final_check import run_final_check
 from stage5_evaluate import (
     build_side_by_side_reliability_figure,
     build_three_way_calibration_figure,
@@ -450,7 +452,16 @@ def _run_grounded_and_baseline_pair(
     det_details = run_deterministic_checks(claims, chunks_by_id, mitre_index, attribution)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
     surviving = filter_surviving_claims(claims, validations)
-    grounded_md = synthesize_grounded_profile(actor=actor, surviving_pairs=surviving, llm=llm)
+    grounded_md = synthesize_grounded_profile(
+        actor=actor,
+        surviving_pairs=surviving,
+        llm=llm,
+        det_details=det_details,
+        doc_meta=doc_meta(advisory_dir),
+    )
+    grounded_md, fc_rows, fc_counts = run_final_check(
+        grounded_md, [c for c, _ in surviving], det_details, doc_meta(advisory_dir)
+    )
 
     grounded_bundle = PipelineRunBundle(
         mode="grounded",
@@ -460,6 +471,9 @@ def _run_grounded_and_baseline_pair(
         raw_claims_count=len(raw_claims),
         post_stage2_claims_count=det_pass_count,
         consolidated_claims_count=len(claims),
+        merge_mode=config.MERGE_MODE,
+        final_check=fc_rows,
+        final_check_summary=fc_counts,
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -478,6 +492,7 @@ def _run_grounded_and_baseline_pair(
     )
     base_det = run_deterministic_checks(base_claims, chunks_by_id, mitre_index, attribution)
     base_vals = validator.validate_claims(base_claims, chunks_by_id, base_det)
+    base_cites, base_cite_summary = baseline_citation_report(base_claims, chunks)
     baseline_bundle = PipelineRunBundle(
         mode="baseline",
         actor=actor,
@@ -488,6 +503,8 @@ def _run_grounded_and_baseline_pair(
         naive_probs=naive_probs,
         reference_labels={v.claim_id: v.verdict for v in base_vals},
         profile_markdown=base_md,
+        citation_checks=base_cites,
+        citation_summary=base_cite_summary,
         **run_meta,
     )
     return grounded_bundle, baseline_bundle
@@ -1352,6 +1369,7 @@ with tab_inspector:
                             actor=actor_input,
                             surviving_pairs=surviving,
                             llm=llm,
+                            det_details=det_details,
                         )
 
                     run_key = f"Uploaded Run: {actor_input} ({len(uploaded_files)} files)"
@@ -1881,11 +1899,17 @@ with tab_metrics:
 
         st.divider()
         st.subheader("Post-Hoc Out-of-Fold Brier Calibration (Frozen DeBERTa NLI + Deterministic Features)")
-        cal_result = run_brier_calibrator_from_human_csv(
-            [cached_grounded, cached_baseline],
-            config.HUMAN_EVAL_CSV_PATH,
-        )
-        if cal_result is None:
+        try:
+            cal_result = run_brier_calibrator_from_human_csv(
+                [cached_grounded, cached_baseline],
+                config.HUMAN_EVAL_CSV_PATH,
+            )
+            cal_error = None
+        except RuntimeError as exc:
+            cal_result, cal_error = None, str(exc)
+        if cal_error:
+            st.error(cal_error)
+        elif cal_result is None:
             st.info(
                 "Grade at least 2 `SUPPORTED` and 2 `DISTORTED` or `UNSUPPORTED` claims in the "
                 "**Blind Human Annotation** tab to run Stratified 5-Fold Out-of-Fold Brier calibration "
@@ -1936,5 +1960,6 @@ with tab_metrics:
                 st.dataframe(est_df, use_container_width=True, hide_index=True)
                 st.caption(
                     f"Evaluated strictly out-of-fold across `{cal_result['n_samples']}` human-graded claims "
-                    f"(`{cal_result['n_splits']}`-fold stratified CV)."
+                    f"(`{cal_result['n_splits']}`-fold stratified CV). "
+                    f"NLI scorer: `{cal_result.get('nli_scorer', 'unknown')}`."
                 )

@@ -267,7 +267,23 @@ class LiteLLMBackend:
             "3. Every claim_text MUST state a durable capability, tradecraft pattern, infrastructure "
             "resource, strategic objective, target scope, or explicit capability limitation/gap of the "
             "target actor.\n"
-            "4. Preserve exact ICD 203 hedging and source attribution.\n\n"
+            "4. Preserve exact ICD 203 hedging and source attribution.\n"
+            "5. Keep each claim_text to one capability in at most ~40 words, stated no more certainly "
+            "than the source.\n"
+            "6. Do not skip the three categories analysts most often miss. Illustrative patterns (the "
+            "wording is generic; take the content only from raw_text):\n"
+            "   - strategic_intent: a source sentence on WHY the actor operates or what the access serves, "
+            "e.g. 'the stolen data could let intelligence services track targets' communications' -> "
+            "claim: '<actor>'s access to telecom data could support intelligence collection on targets' "
+            "communications' (hedging roughly_even).\n"
+            "   - victimology_targeting: WHO or WHAT is targeted (sectors, countries, device types, "
+            "specific roles), e.g. 'the actors targeted backbone routers of major telecommunications "
+            "providers' -> claim: '<actor> targets backbone routers of major telecommunications "
+            "providers' (confirmed_observed).\n"
+            "   - evidence_gaps_constraints: what the source says is NOT known, NOT observed or limited, "
+            "e.g. 'initial access vectors remain unknown in most cases' -> claim: 'Initial access "
+            "vectors for <actor> intrusions remain unknown in most cases' (unspecified). A stated gap is "
+            "a valid claim even inside defensive-guidance text.\n\n"
             "Return JSON matching {\"claims\": [...]}. Each claim MUST have:\n"
             "- claim_id: string\n"
             "- actor: string\n"
@@ -453,7 +469,12 @@ class LiteLLMBackend:
             "## 5. Explicit Evidence Gaps & Unobserved Capabilities\n\n"
             "Preserve every epistemic qualifier verbatim and cite [doc_id, chunk_id] inline for every claim. "
             "In Section 4, assign a grounded RAND Operational Capacity tier (OC1–OC5) justified strictly by the "
-            "verified claims. Do not extrapolate beyond the verified claims."
+            "verified claims. Do not extrapolate beyond the verified claims.\n"
+            "Some claims carry an 'attribution_label' (e.g. 'Reported by Trend Micro under the name "
+            "Earth Estries'). Those sources do not themselves call the group the target actor, so never "
+            "state such a claim flatly about the target actor: write it with its label, e.g. 'Trend Micro, "
+            "tracking the activity as Earth Estries, reports that ...', in the same sentence as its citation.\n"
+            "Every sentence that states a fact or judgment must end with its [doc_id, chunk_id] citation(s)."
         )
         user_prompt = (
             f"Target Actor: {actor}\n"
@@ -1039,8 +1060,9 @@ class MockCTILLMClient:
                     receipt_refs = ", ".join(
                         f"[{r['doc_id']}, {r['chunk_id']}]" for r in it.get("receipts", [])
                     ) or f"[{it.get('doc_id', '')}, {it.get('chunk_id', '')}]"
+                    label = f"{it['attribution_label']}: " if it.get("attribution_label") else ""
                     lines.append(
-                        f"- {it['claim_text']}{mitre_tag} "
+                        f"- {label}{it['claim_text']}{mitre_tag} "
                         f"{receipt_refs} *(hedging={it['source_hedging']}, p={it['calibrated_prob']:.2f})*"
                     )
             lines.append("")

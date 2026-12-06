@@ -10,7 +10,7 @@ from typing import Literal
 import numpy as np
 
 import config
-from corpus import doc_attribution
+from corpus import doc_attribution, doc_meta
 from llm_client import LLMBackend, get_llm_backend
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text
@@ -23,10 +23,12 @@ from stage2_deterministic import (
 from stage2_5_consolidate import consolidate_claims
 from stage3_validate import BaseValidator, OpenWeightValidator, ZeroShotAPIValidator
 from stage4_synthesize import (
+    baseline_citation_report,
     filter_surviving_claims,
     run_naive_baseline,
     synthesize_grounded_profile,
 )
+from stage4_5_final_check import run_final_check
 from stage5_evaluate import (
     PlattCalibrator,
     compute_survival_metrics,
@@ -151,7 +153,23 @@ def run_grounded(
 
     print("[Stage 4] Filtering surviving claims and synthesizing 5-section Capability Assessment ...")
     surviving = filter_surviving_claims(claims, validations)
-    profile_md = synthesize_grounded_profile(actor=actor, surviving_pairs=surviving, llm=llm)
+    profile_md = synthesize_grounded_profile(
+        actor=actor,
+        surviving_pairs=surviving,
+        llm=llm,
+        det_details=det_details,
+        doc_meta=doc_meta(input_dir),
+    )
+    n_vendor = sum(1 for c, _ in surviving if det_details.get(c.claim_id) and det_details[c.claim_id].vendor_name_only)
+    n_flag = sum(1 for d in det_details.values() if d.hedge_check == "flag")
+    n_fail = sum(1 for d in det_details.values() if d.hedge_check == "fail")
+    print(f"  -> Hedge check: {n_fail} failed, {n_flag} flagged | vendor-name-only surviving claims: {n_vendor} (labelled)")
+
+    print("[Stage 4.5] Final check: does every sentence of the assessment trace to a verified claim? ...")
+    profile_md, fc_rows, fc_counts = run_final_check(
+        profile_md, [c for c, _ in surviving], det_details, doc_meta(input_dir)
+    )
+    print(f"  -> {fc_counts.get('ok', 0)}/{fc_counts.get('total', 0)} sentences traced; {fc_counts}")
 
     profile_path = config.ARTIFACTS_DIR / "grounded_profile.md"
     profile_path.write_text(profile_md, encoding="utf-8")
@@ -167,6 +185,8 @@ def run_grounded(
         post_stage2_claims_count=det_pass_count,
         consolidated_claims_count=len(claims),
         merge_mode=config.MERGE_MODE,
+        final_check=fc_rows,
+        final_check_summary=fc_counts,
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -214,6 +234,9 @@ def run_baseline(
     validator = _select_validator(validator_kind, llm)
     validations = validator.validate_claims(claims, chunks_by_id, det_details)
 
+    cite_checks, cite_summary = baseline_citation_report(claims, chunks)
+    print(f"  -> Baseline citations: {cite_summary} (correct = quote found in the cited document)")
+
     profile_path = config.ARTIFACTS_DIR / "baseline_profile.md"
     profile_path.write_text(profile_md, encoding="utf-8")
 
@@ -229,6 +252,8 @@ def run_baseline(
         naive_probs=naive_probs,
         reference_labels=ref_labels,
         profile_markdown=profile_md,
+        citation_checks=cite_checks,
+        citation_summary=cite_summary,
     )
     _save_bundle(bundle)
     _sync_human_eval_csv()
