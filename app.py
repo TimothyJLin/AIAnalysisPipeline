@@ -84,8 +84,10 @@ st.markdown(
 
 st.markdown(
     "<style>"
+    ".stApp, [data-testid='stAppViewContainer'], [data-testid='stHeader'] { background-color: #eef6ff; }"
+    "[data-testid='stSidebar'] { background-color: #e0efff; }"
     ".block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1320px; }"
-    "[data-testid='stVerticalBlockBorderWrapper'] { border-radius: 12px; padding: 0.85rem 1.1rem; }"
+    "[data-testid='stVerticalBlockBorderWrapper'] { background-color: #ffffff; border-radius: 12px; padding: 0.85rem 1.1rem; }"
     "[data-testid='stMetricValue'] { font-size: 1.65rem; }"
     "#MainMenu { visibility: hidden; }"
     "footer { visibility: hidden; }"
