@@ -35,9 +35,9 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "ensure_default_cached_bundles" in source
     assert "Pipeline Walkthrough" in source
     assert "Test Prompt & Input Corpus Preview" in source
-    assert "2. Step-by-Step Pipeline Flowchart" in source
-    assert "3. Final Output Comparisons" in source
-    assert "Consolidate Across Chunks (Stage 2.5)" in source
+    assert "How the pipeline works" in source
+    assert "Pipeline vs. baseline" in source
+    assert "Merge similar claims" in source
     assert "Raw Chunks" in source
     assert "Chunks Skipped" in source
     assert "Consolidated Claims" in source
@@ -45,8 +45,8 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "Source / Quote" in source
     assert "Probability True" in source
     assert "Side-by-Side Written Profiles" in source
-    assert "One-Shot Baseline Brier Score" in source
-    assert "Grounded Brier Score" in source
+    assert "Baseline Brier (checker-graded)" in source
+    assert "Pipeline Brier (checker-graded)" in source
     assert "FrozenNLICrossEncoderValidator" in source
     assert "nli_cross_encoder" in source
     assert "Receipt Cards (Recommended)" in source
@@ -55,17 +55,17 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "_render_pipeline_section_header" in source
     assert "_render_macro_banner" in source
     assert "_render_stage_section_card" in source
-    assert "Relevance Classifier & Claim Extractor" in source
-    assert "Entailment Classifier & Confidence Calibrator" in source
+    assert "Extract claims" in source
+    assert "AI checker" in source
 
     # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
     for stage_box in (
-        "Split Reports (Stage 0)",
-        "Pull Claims + Receipts (Stage 1)",
-        "Fact-Check Quotes & IDs (Stage 2)",
-        "Score Confidence (Stage 3)",
-        "Write the Profile (Stage 4)",
-        "Measure Results (Stage 5)",
+        "Split into chunks",
+        "Extract claims",
+        "Code check",
+        "AI checker",
+        "Write the assessment",
+        "Results",
     ):
         assert stage_box in source
     assert "<svg" not in source
