@@ -93,6 +93,36 @@ class LLMBackend(Protocol):
     ) -> NaiveBaselineOutput: ...
 
 
+# Human-verified manifest facts about each source document, shown to the checker (see
+# set_document_context). Keyed by doc_id.
+_DOC_CONTEXT: dict[str, str] = {}
+
+
+def set_document_context(doc_meta: dict[str, dict[str, str]]) -> None:
+    """Register one line per document from the corpus manifest (publisher, names used, attribution).
+
+    Lets the checker know that a Talos chunk saying only "the threat actor" comes from a report about
+    Salt Typhoon, while keeping contested vendor names (Earth Estries etc.) explicitly unlinked.
+    """
+    _DOC_CONTEXT.clear()
+    for doc_id, m in doc_meta.items():
+        pub = m.get("publisher", "").strip() or "unknown publisher"
+        names = m.get("names_used", "").strip() or "unnamed"
+        attr = m.get("attribution", "").strip().lower()
+        if attr == "explicit":
+            line = f"{pub} report; the document as a whole is about the group it names: {names}."
+        elif attr == "contextual":
+            line = f"{pub} publication about {names}; it does not name a specific group."
+        elif attr == "contested":
+            line = (
+                f"{pub} report on {names} (the vendor's own name for the group; whether it is the "
+                "same group as the target actor is disputed)."
+            )
+        else:
+            line = f"{pub} report."
+        _DOC_CONTEXT[doc_id] = line
+
+
 def _extract_json_block(text: str) -> str:
     """Strip optional markdown code fences and isolate the outermost JSON object."""
     cleaned = text.strip()
@@ -374,6 +404,9 @@ class LiteLLMBackend:
             "- DISTORTED: Core fact is in the chunks, but scope was exaggerated, hedging was upgraded, "
             "or third-party reporting was attributed to authoring agencies.\n"
             "- UNSUPPORTED: Claimed fact, technique, or MITRE ID is absent or contradicted.\n"
+            "document_context is human-verified: it says which group the WHOLE document is about. If a "
+            "chunk only says 'the threat actor' and document_context says the document is about the target "
+            "actor, that counts as naming it. It never makes a disputed vendor name equal the target actor.\n"
             "The 'actor' field is just the investigation's target. Judge claim_text against the chunks: "
             "a claim that names the group the way the chunk does (e.g. a vendor's name for it) is fine, "
             "but a claim_text that equates two group names the chunk does not link is DISTORTED.\n"
@@ -383,6 +416,7 @@ class LiteLLMBackend:
         chunks_block = "\n\n".join(
             f"[CitedChunk {idx}]\n"
             f"  doc_id: {ch.doc_id}\n"
+            f"  document_context: {_DOC_CONTEXT.get(ch.doc_id, 'not available')}\n"
             f"  chunk_id: {ch.chunk_id}\n"
             f"  section_title: {ch.section_title}\n"
             f"  situating_header: {ch.situating_header}\n"

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -119,46 +121,63 @@ class BaseValidator(ABC):
             )
         return self.validate_claim(chunk=chunks[0], claim=claim, det_detail=det_detail)
 
+    # Claims checked at once. API validators raise this (CTI_CHECKER_WORKERS); local models stay at 1.
+    max_workers: int = 1
+
+    def _validate_one(
+        self,
+        claim: AtomicClaim,
+        chunks_by_id: dict[str, ContextualChunk],
+        det_details: dict[str, DeterministicCheckDetail],
+    ) -> ValidationResult:
+        det = det_details[claim.claim_id]
+        cited_chunks: list[ContextualChunk] = []
+        seen_cids: set[str] = set()
+        for r in claim.all_receipts():
+            if r.chunk_id not in seen_cids and r.chunk_id in chunks_by_id:
+                seen_cids.add(r.chunk_id)
+                cited_chunks.append(chunks_by_id[r.chunk_id])
+
+        if not cited_chunks:
+            return ValidationResult(
+                claim_id=claim.claim_id,
+                deterministic_pass=False,
+                verdict="UNSUPPORTED",
+                calibrated_prob=0.0,
+                rationale=f"Cited chunk(s) missing; cannot verify claim '{claim.claim_id}'.",
+            )
+        if len(cited_chunks) == 1:
+            return self.validate_claim(chunk=cited_chunks[0], claim=claim, det_detail=det)
+        return self.validate_consolidated_claim(chunks=cited_chunks, claim=claim, det_detail=det)
+
     def validate_claims(
         self,
         claims: list[AtomicClaim],
         chunks_by_id: dict[str, ContextualChunk],
         det_details: dict[str, DeterministicCheckDetail],
     ) -> list[ValidationResult]:
-        """Validate each claim independently against only the chunks cited by its receipts."""
-        results: list[ValidationResult] = []
-        for n, claim in enumerate(claims, start=1):
-            if n % 5 == 0 or n == len(claims):
-                print(f"  [Stage 3] claim {n}/{len(claims)}", flush=True)
-            det = det_details[claim.claim_id]
-            cited_chunks: list[ContextualChunk] = []
-            seen_cids: set[str] = set()
-            for r in claim.all_receipts():
-                if r.chunk_id not in seen_cids and r.chunk_id in chunks_by_id:
-                    seen_cids.add(r.chunk_id)
-                    cited_chunks.append(chunks_by_id[r.chunk_id])
+        """Validate each claim independently against only the chunks cited by its receipts.
 
-            if not cited_chunks:
-                results.append(
-                    ValidationResult(
-                        claim_id=claim.claim_id,
-                        deterministic_pass=False,
-                        verdict="UNSUPPORTED",
-                        calibrated_prob=0.0,
-                        rationale=f"Cited chunk(s) missing; cannot verify claim '{claim.claim_id}'.",
-                    )
-                )
-                continue
+        Claims are independent, so API validators check several at once (results keep claim order).
+        """
+        total = len(claims)
+        done = 0
+        lock = threading.Lock()
 
-            if len(cited_chunks) == 1:
-                results.append(
-                    self.validate_claim(chunk=cited_chunks[0], claim=claim, det_detail=det)
-                )
-            else:
-                results.append(
-                    self.validate_consolidated_claim(chunks=cited_chunks, claim=claim, det_detail=det)
-                )
-        return results
+        def run(claim: AtomicClaim) -> ValidationResult:
+            nonlocal done
+            res = self._validate_one(claim, chunks_by_id, det_details)
+            with lock:
+                done += 1
+                if done % 5 == 0 or done == total:
+                    print(f"  [Stage 3] claim {done}/{total}", flush=True)
+            return res
+
+        workers = max(1, int(self.max_workers))
+        if workers == 1 or total <= 1:
+            return [run(c) for c in claims]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(run, claims))
 
 
 def _aggregate_votes(votes: list[ValidatorVote]) -> tuple[VerdictLiteral, float, str]:
@@ -204,6 +223,7 @@ class ZeroShotAPIValidator(BaseValidator):
         self.llm = llm
         self.validator_model = validator_model
         self.k_samples = k_samples
+        self.max_workers = 1 if getattr(llm, "is_mock", False) else config.CHECKER_WORKERS
 
     def _validate_against_chunks(
         self,

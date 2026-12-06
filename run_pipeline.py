@@ -11,13 +11,14 @@ import numpy as np
 
 import config
 from corpus import doc_attribution, doc_meta
-from llm_client import LLMBackend, get_llm_backend
+from llm_client import LLMBackend, get_llm_backend, set_document_context
 from schemas import PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text
 from stage1_extract import extract_all_claims_with_stats
 from stage2_deterministic import (
     MitreStixIndex,
     audit_and_prune_claim_receipts,
+    normalize_mitre_ids,
     run_deterministic_checks,
 )
 from stage2_5_consolidate import consolidate_claims
@@ -110,6 +111,7 @@ def run_grounded(
 ) -> PipelineRunBundle:
     """Execute Stages 0 -> 1 -> 2 -> 3 -> 4 for the Grounded Receipts pipeline."""
     config.ensure_directories()
+    set_document_context(doc_meta(input_dir))
     print(f"[Stage 0] Ingesting advisories from {input_dir} ...")
     chunks = ingest_directory(input_dir, llm)
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
@@ -125,6 +127,11 @@ def run_grounded(
     print("[Stage 2] Auditing every SourceReceipt (quote >=92%, MITRE STIX, actor check) ...")
     mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
     attribution = doc_attribution(input_dir)
+    raw_claims, mitre_actions, mitre_summary = normalize_mitre_ids(raw_claims, mitre_index)
+    print(
+        f"  -> MITRE IDs: {mitre_summary['remapped']} revoked IDs remapped to their successor, "
+        f"{mitre_summary['stripped']} non-existent IDs removed (claims kept, errors counted)."
+    )
     pruned_claims = []
     raw_det_details = {}
     for c in raw_claims:
@@ -187,6 +194,8 @@ def run_grounded(
         merge_mode=config.MERGE_MODE,
         final_check=fc_rows,
         final_check_summary=fc_counts,
+        mitre_actions=mitre_actions,
+        mitre_summary=mitre_summary,
         chunks=chunks,
         claims=claims,
         deterministic_details=det_details,
@@ -214,6 +223,7 @@ def run_baseline(
 ) -> PipelineRunBundle:
     """Execute the Naive Single-Prompt Baseline and audit decomposed claims via Stages 2-3."""
     config.ensure_directories()
+    set_document_context(doc_meta(input_dir))
     print(f"[Baseline] Reading raw advisories from {input_dir} ...")
     raw_advisories = read_raw_advisories_text(input_dir)
     chunks = ingest_directory(input_dir, llm)
@@ -228,6 +238,11 @@ def run_baseline(
     )
 
     mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+    claims, mitre_actions, mitre_summary = normalize_mitre_ids(claims, mitre_index)
+    print(
+        f"  -> MITRE IDs: {mitre_summary['remapped']} remapped, {mitre_summary['stripped']} removed "
+        "(same rule as the pipeline)."
+    )
     det_details = run_deterministic_checks(
         claims, chunks_by_id, mitre_index, attribution_by_doc=doc_attribution(input_dir)
     )
@@ -254,6 +269,8 @@ def run_baseline(
         profile_markdown=profile_md,
         citation_checks=cite_checks,
         citation_summary=cite_summary,
+        mitre_actions=mitre_actions,
+        mitre_summary=mitre_summary,
     )
     _save_bundle(bundle)
     _sync_human_eval_csv()

@@ -266,6 +266,9 @@ class PipelineRunBundle(BaseModel):
     # Grounded only: Stage 4.5 sentence-by-sentence final check of the written assessment.
     final_check: list[dict[str, Any]] = Field(default_factory=list)
     final_check_summary: dict[str, int] = Field(default_factory=dict)
+    # MITRE IDs fixed before Stage 2: {claim_id: "remapped:OLD->NEW" | "stripped:OLD"} + counts.
+    mitre_actions: dict[str, str] = Field(default_factory=dict)
+    mitre_summary: dict[str, int] = Field(default_factory=dict)
     total_chunks: int = 0
     skipped_chunks: int = 0
     raw_claims_count: int = 0

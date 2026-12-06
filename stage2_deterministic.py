@@ -134,8 +134,15 @@ class MitreStixIndex:
         self.is_seed = data.get("id") == SEED_BUNDLE_ID
         self.active_techniques: dict[str, str] = {}
         self.deprecated_or_revoked: set[str] = set()
+        # Revoked technique -> its official successor (STIX "revoked-by"), e.g. T1574.002 -> T1574.001.
+        self.replacement: dict[str, str] = {}
 
+        stix_to_ext: dict[str, str] = {}
+        revoked_by: dict[str, str] = {}
         for obj in data.get("objects", []):
+            if obj.get("type") == "relationship" and obj.get("relationship_type") == "revoked-by":
+                revoked_by[str(obj.get("source_ref"))] = str(obj.get("target_ref"))
+                continue
             if obj.get("type") != "attack-pattern":
                 continue
             is_bad = bool(obj.get("revoked", False) or obj.get("x_mitre_deprecated", False))
@@ -143,16 +150,65 @@ class MitreStixIndex:
             for ref in obj.get("external_references", []):
                 if ref.get("source_name") == "mitre-attack" and ref.get("external_id"):
                     ext_id = str(ref["external_id"]).upper()
+                    stix_to_ext[str(obj.get("id"))] = ext_id
                     if is_bad:
                         self.deprecated_or_revoked.add(ext_id)
                     else:
                         self.active_techniques[ext_id] = name
+
+        for src, dst in revoked_by.items():
+            old_id, new_id = stix_to_ext.get(src), stix_to_ext.get(dst)
+            # Follow chains (A revoked by B, B revoked by C) a few steps.
+            hops = 0
+            while new_id and new_id not in self.active_techniques and hops < 5:
+                dst = revoked_by.get(next((k for k, v in stix_to_ext.items() if v == new_id), ""), "")
+                new_id, hops = stix_to_ext.get(dst), hops + 1
+            if old_id and new_id and new_id in self.active_techniques:
+                self.replacement[old_id] = new_id
 
     def is_valid_id(self, mitre_id: str | None) -> bool:
         """Return True if mitre_id is None (no technique claimed) or an active Enterprise ID."""
         if mitre_id is None:
             return True
         return mitre_id.strip().upper() in self.active_techniques
+
+
+def normalize_mitre_id(claim: AtomicClaim, index: MitreStixIndex) -> tuple[AtomicClaim, str]:
+    """Fix a claim's ATT&CK ID instead of discarding an otherwise-verifiable claim.
+
+    * revoked ID with an official successor -> use the successor   (action "remapped:OLD->NEW")
+    * ID that is not a current technique and has no successor -> drop it (action "stripped:OLD")
+    * valid or empty                                           -> unchanged (action "")
+    A stripped ID is still an error by the generator and is counted in the results; a remapped
+    one is an outdated-but-real technique. Applied identically to both arms.
+    """
+    mid = (claim.mitre_id or "").strip().upper()
+    if not mid or index.is_valid_id(mid):
+        return claim, ""
+    new_id = index.replacement.get(mid)
+    if new_id:
+        return claim.model_copy(update={"mitre_id": new_id}), f"remapped:{mid}->{new_id}"
+    return claim.model_copy(update={"mitre_id": None}), f"stripped:{mid}"
+
+
+def normalize_mitre_ids(
+    claims: list[AtomicClaim], index: MitreStixIndex
+) -> tuple[list[AtomicClaim], dict[str, str], dict[str, int]]:
+    """normalize_mitre_id over a list. Returns (claims, {claim_id: action}, counts)."""
+    out: list[AtomicClaim] = []
+    actions: dict[str, str] = {}
+    for c in claims:
+        nc, action = normalize_mitre_id(c, index)
+        out.append(nc)
+        if action:
+            actions[c.claim_id] = action
+    counts = {
+        "remapped": sum(1 for a in actions.values() if a.startswith("remapped")),
+        "stripped": sum(1 for a in actions.values() if a.startswith("stripped")),
+        "with_mitre_id": sum(1 for c in claims if c.mitre_id),
+        "total_claims": len(claims),
+    }
+    return out, actions, counts
 
 
 def _norm(text: str) -> str:

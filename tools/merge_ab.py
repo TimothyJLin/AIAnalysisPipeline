@@ -25,8 +25,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config  # noqa: E402
-from corpus import corpus_files, doc_attribution  # noqa: E402
-from llm_client import get_llm_backend  # noqa: E402
+from corpus import corpus_files, doc_attribution, doc_meta  # noqa: E402
+from llm_client import get_llm_backend, set_document_context  # noqa: E402
 from schemas import AtomicClaim, ContextualChunk, DeterministicCheckDetail  # noqa: E402
 from stage0_ingest import ingest_file  # noqa: E402
 from stage1_extract import extract_all_claims_with_stats  # noqa: E402
@@ -34,6 +34,7 @@ from stage2_5_consolidate import consolidate_claims  # noqa: E402
 from stage2_deterministic import (  # noqa: E402
     MitreStixIndex,
     audit_and_prune_claim_receipts,
+    normalize_mitre_ids,
     run_deterministic_checks,
 )
 from stage3_validate import ZeroShotAPIValidator  # noqa: E402
@@ -70,6 +71,7 @@ def _run_stages_0_to_2(args, llm):
     chunks_by_id = {c.chunk_id: c for c in chunks}
     index = MitreStixIndex(allow_seed=llm.is_mock)
     attribution = doc_attribution(args.input_dir)
+    raw, _, _ = normalize_mitre_ids(raw, index)
     pruned, det = [], {}
     for c in raw:
         pc, d = audit_and_prune_claim_receipts(c, chunks_by_id, index, attribution)
@@ -117,6 +119,7 @@ def main() -> None:
     args = ap.parse_args()
 
     llm = get_llm_backend(force_mock=args.mock, require_live=args.live)
+    set_document_context(doc_meta(args.input_dir))
     if args.reuse and CACHE_PATH.exists():
         chunks, claims, det = _load_cache()
     else:

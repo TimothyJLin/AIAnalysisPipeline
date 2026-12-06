@@ -41,6 +41,8 @@ TARGET_TEST_ACTOR = os.getenv("CTI_TARGET_ACTOR", "Salt Typhoon")
 QUOTE_FUZZY_THRESHOLD = 92.0
 MIN_QUOTE_CHARS = 15
 VALIDATOR_K_SAMPLES = int(os.getenv("CTI_VALIDATOR_K", "5"))
+# Claims the API checker grades at once (each claim still gets its K votes). Lower it if you hit rate limits.
+CHECKER_WORKERS = int(os.getenv("CTI_CHECKER_WORKERS", "4"))
 SURVIVAL_PROB_THRESHOLD = 0.70
 MAX_CHUNK_CHARS = 2200
 # Chunks shorter than this are merged with the next one from the same document (stage 0).

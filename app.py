@@ -20,7 +20,7 @@ from rapidfuzz import fuzz
 
 import config
 from corpus import corpus_files, doc_attribution, doc_meta
-from llm_client import MockCTILLMClient, get_llm_backend, has_live_api_keys
+from llm_client import MockCTILLMClient, get_llm_backend, has_live_api_keys, set_document_context
 from run_pipeline import run_baseline, run_grounded
 from schemas import AtomicClaim, PipelineRunBundle, VerdictLiteral
 from stage0_ingest import ingest_directory, read_raw_advisories_text, strip_html_to_plain_text
@@ -28,6 +28,7 @@ from stage1_extract import extract_all_claims_with_stats, is_non_capability_chun
 from stage2_deterministic import (
     MitreStixIndex,
     audit_and_prune_claim_receipts,
+    normalize_mitre_ids,
     run_deterministic_checks,
 )
 from stage2_5_consolidate import consolidate_claims
@@ -424,6 +425,7 @@ def _run_grounded_and_baseline_pair(
     llm = get_llm_backend(force_mock=False, require_live=False)
     mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
     attribution = doc_attribution(advisory_dir)
+    set_document_context(doc_meta(advisory_dir))
     run_meta = {
         "backend": "mock" if llm.is_mock else "live",
         "generator_model": config.GENERATOR_MODEL,
@@ -435,6 +437,7 @@ def _run_grounded_and_baseline_pair(
     chunks = ingest_directory(advisory_dir, llm)
     chunks_by_id = {ch.chunk_id: ch for ch in chunks}
     raw_claims, extract_stats = extract_all_claims_with_stats(chunks=chunks, actor=actor, llm=llm)
+    raw_claims, _, _ = normalize_mitre_ids(raw_claims, mitre_index)
     pruned_claims = []
     raw_det_details = {}
     for c in raw_claims:
@@ -490,6 +493,7 @@ def _run_grounded_and_baseline_pair(
         actor=actor,
         llm=llm,
     )
+    base_claims, _, _ = normalize_mitre_ids(base_claims, mitre_index)
     base_det = run_deterministic_checks(base_claims, chunks_by_id, mitre_index, attribution)
     base_vals = validator.validate_claims(base_claims, chunks_by_id, base_det)
     base_cites, base_cite_summary = baseline_citation_report(base_claims, chunks)
@@ -1342,6 +1346,7 @@ with tab_inspector:
 
                         st.write("Stage 2: Fact-checking every SourceReceipt (>=92%) & MITRE STIX ID...")
                         mitre_index = MitreStixIndex(allow_seed=llm.is_mock)
+                        raw_claims, _, _ = normalize_mitre_ids(raw_claims, mitre_index)
                         pruned_claims = []
                         raw_det_details = {}
                         for c in raw_claims:
