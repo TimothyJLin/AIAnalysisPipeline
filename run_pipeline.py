@@ -303,6 +303,7 @@ def run_eval(
     llm: LLMBackend,
     validator_kind: Literal["api", "openweight"] = "api",
     allow_mock: bool = False,
+    skip_coverage: bool = False,
 ) -> dict:
     """Evaluate Grounded Pipeline vs Naive Baseline and plot the reliability curve."""
     grounded = _load_bundle("grounded")
@@ -328,6 +329,11 @@ def run_eval(
         plot_path=config.ARTIFACTS_DIR / "reliability_curve.png",
         platt_calibrator=_fit_platt_on_human_labels(grounded),
     )
+    if not skip_coverage:
+        from stage5_coverage import score_coverage
+
+        print("[Stage 5] Scoring coverage of the gold key judgments (cached after the first run) ...")
+        report["gold_coverage"] = score_coverage(grounded, baseline, llm)
     if not_live:
         report["WARNING"] = "MOCK BACKEND: smoke-test output, not a result. Do not report these numbers."
 
@@ -352,12 +358,61 @@ def run_eval(
             f"{_fmt(m['human_supported_rate'], True):>10} | {_fmt(m['brier_score']):>7} | "
             f"{_fmt(m['ece']):>7} | {_fmt(m['validator_human_kappa']):>11}"
         )
+    _print_comparison(report)
     print(f"\nSaved metrics JSON -> {metrics_path}")
     if report["reliability_curve_path"]:
         print(f"Saved reliability diagram -> {report['reliability_curve_path']}")
     else:
         print("No reliability diagram yet: label claims in the human_verdict column first.")
     return report
+
+
+def _print_comparison(report: dict) -> None:
+    """Headline numbers with 95% intervals and tests (pipeline vs baseline)."""
+    from stage5_stats import fmt_prop
+
+    comp = report.get("comparison", {})
+    print("\n=== Pipeline vs baseline (95% intervals) ===")
+
+    def line(label: str, block: dict | None, test_key: str = "fisher_p") -> None:
+        if not block:
+            return
+        p = block.get(test_key)
+        p_txt = f"  p={p:.3f}" if p is not None else ""
+        print(f"{label:<34} pipeline {fmt_prop(block['arm1']):<24} baseline {fmt_prop(block['arm2']):<24}{p_txt}")
+
+    line("Checker-graded SUPPORTED", comp.get("checker_supported"))
+    line("Survived all gates", comp.get("survival"))
+    line("Human-labelled SUPPORTED", comp.get("human_supported"))
+    for arm in ("grounded", "baseline"):
+        b = comp.get(f"human_brier_{arm}")
+        if b and b.get("brier") is not None:
+            print(f"{'Human Brier (' + arm + ')':<34} {b['brier']:.3f} [{b['ci95'][0]:.3f}-{b['ci95'][1]:.3f}] (n={b['n']})")
+    d = comp.get("human_brier_difference")
+    if d and d.get("difference") is not None:
+        verdict = "real difference" if d["excludes_zero"] else "not distinguishable"
+        print(f"{'Brier pipeline - baseline':<34} {d['difference']:+.3f} [{d['ci95'][0]:+.3f} to {d['ci95'][1]:+.3f}] -> {verdict}")
+    if "human_supported" not in comp:
+        print("(Human-label comparison appears once claims from BOTH arms are labelled in human_eval_template.csv.)")
+
+    cov = report.get("gold_coverage")
+    if cov and "error" not in cov:
+        print(f"\n=== Gold key-judgment coverage ({cov['n_gold']} judgments, judge: {cov['judge_model']}) ===")
+        for view, desc in (("stated", "what each arm tells the reader"), ("supported", "checker-SUPPORTED claims only")):
+            t = cov[f"paired_test_{view}"]
+            print(
+                f"{view:<10} pipeline {fmt_prop(cov['grounded_' + view]):<24} baseline "
+                f"{fmt_prop(cov['baseline_' + view]):<24} McNemar p={t['mcnemar_exact_p']:.3f} "
+                f"(only pipeline {t['only_arm1']}, only baseline {t['only_arm2']})  [{desc}]"
+            )
+        dims = cov["grounded_stated"]["by_dimension"]
+        print("By dimension (stated): " + ", ".join(
+            f"{d}: {dims[d]['k']}/{dims[d]['n']} vs {cov['baseline_stated']['by_dimension'][d]['k']}/{dims[d]['n']}"
+            for d in dims
+        ))
+        print(f"Per-judgment table -> {cov['per_judgment_csv']}")
+    elif cov:
+        print(f"\nGold coverage skipped: {cov['error']}")
 
 
 def main() -> None:
@@ -386,6 +441,11 @@ def main() -> None:
         action="store_true",
         help="Let --mode eval run on mock bundles (smoke test; output is marked NOT a result).",
     )
+    parser.add_argument(
+        "--skip-coverage",
+        action="store_true",
+        help="Skip gold key-judgment coverage scoring in --mode eval (it costs ~60 checker calls once).",
+    )
     args = parser.parse_args()
 
     llm = get_llm_backend(force_mock=args.mock, require_live=args.live)
@@ -411,6 +471,7 @@ def main() -> None:
             llm=llm,
             validator_kind=args.validator,
             allow_mock=args.allow_mock,
+            skip_coverage=args.skip_coverage,
         )
 
 

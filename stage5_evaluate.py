@@ -480,6 +480,38 @@ def _validator_agreement(
     }
 
 
+def _comparison_block(
+    grounded: PipelineRunBundle,
+    baseline: PipelineRunBundle,
+    g_y: np.ndarray, g_probs: np.ndarray, g_idx: np.ndarray,
+    b_y: np.ndarray, b_probs: np.ndarray, b_idx: np.ndarray,
+) -> dict[str, Any]:
+    """Grounded (arm1) vs baseline (arm2) with 95% intervals and significance tests."""
+    from stage5_stats import bootstrap_brier, bootstrap_brier_diff, compare_proportions
+
+    def counts(bundle: PipelineRunBundle) -> tuple[int, int, int]:
+        m = compute_survival_metrics(bundle.claims, bundle.validations)
+        return m["verdict_counts"]["SUPPORTED"], m["surviving_count"], m["total_claims"]
+
+    g_sup, g_surv, g_n = counts(grounded)
+    b_sup, b_surv, b_n = counts(baseline)
+    out: dict[str, Any] = {
+        "note": "arm1 = grounded pipeline, arm2 = baseline. Checker-graded rows are the AI checker grading "
+        "claims; human rows use human_verdict labels only.",
+        "checker_supported": compare_proportions(g_sup, g_n, b_sup, b_n),
+        "survival": compare_proportions(g_surv, g_n, b_surv, b_n),
+    }
+    if len(g_idx) and len(b_idx):
+        out["human_supported"] = compare_proportions(int(g_y.sum()), len(g_y), int(b_y.sum()), len(b_y))
+    if len(g_idx):
+        out["human_brier_grounded"] = bootstrap_brier(g_y, g_probs[g_idx])
+    if len(b_idx):
+        out["human_brier_baseline"] = bootstrap_brier(b_y, b_probs[b_idx])
+    if len(g_idx) and len(b_idx):
+        out["human_brier_difference"] = bootstrap_brier_diff(g_y, g_probs[g_idx], b_y, b_probs[b_idx])
+    return out
+
+
 def evaluate_runs(
     grounded: PipelineRunBundle,
     baseline: PipelineRunBundle,
@@ -538,8 +570,11 @@ def evaluate_runs(
             "actor_check_modes": modes,
         }
 
+    comparison = _comparison_block(grounded, baseline, g_y, g_probs, g_idx, b_y, b_probs, b_idx)
+
     return {
         "backend": {"grounded": grounded.backend, "baseline": baseline.backend},
+        "comparison": comparison,
         "grounded": {
             **compute_survival_metrics(grounded.claims, grounded.validations),
             **det_breakdown(grounded),
