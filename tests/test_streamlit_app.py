@@ -57,6 +57,9 @@ def test_app_syntax_and_required_streamlit_patterns() -> None:
     assert "_render_stage_section_card" in source
     assert "Extract claims" in source
     assert "AI checker" in source
+    assert "font-size:0.82rem" in source
+    assert "Relevance Classifier & Claim Extractor" in source
+    assert "Entailment Classifier & Confidence Calibrator" in source
 
     # Verify all 6 concrete stage boxes and absence of raw SVG diagram blocks
     for stage_box in (
@@ -155,6 +158,35 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
     assert "Observed commands documented" in para_html
     assert quote in para_html
 
+    # Verify long multi-sentence CISA chunks are trimmed cleanly around the quoted sentence
+    import html as _html
+    import re as _re
+
+    long_chunk13 = (
+        "Investigations associated with these APT actors indicate that they are having considerable success "
+        "exploiting publicly known common vulnerabilities and exposures (CVEs) and other avoidable weaknesses "
+        "within compromised infrastructure [ T1190 <https://attack.mitre.org/versions/v17/techniques/T1190/> ]. "
+        "Exploitation of zero-day vulnerabilities has not been observed to date. The APT actors will likely "
+        "continue to adapt their tactics as new vulnerabilities are discovered and as targets implement "
+        "mitigations, and will likely expand their use of existing vulnerabilities. The following list is not "
+        "exhaustive and the authoring agencies suspect that the APT actors may target other devices (e.g., "
+        "Fortinet firewalls, Juniper firewalls, Microsoft Exchange, Nokia routers and switches, Sierra Wireless "
+        "devices, Sonicwall firewalls, etc.). If not yet patched, defenders should prioritize the following "
+        "CVEs due to their historical exploitation on exposed network edge devices by these APT actors. "
+        "Example exploited CVEs, ordered by year, include:"
+    )
+    chunk13_quote = (
+        "Investigations associated with these APT actors indicate that they are having considerable success "
+        "exploiting publicly known common vulnerabilities and exposures (CVEs) and other avoidable weaknesses "
+        "within compromised infrastructure [ T1190 <https://attack.mitre.org/versions/v17/techniques/T1190/> ]."
+    )
+    c13_html, c13_matched = format_paragraph_with_bold_quote(long_chunk13, chunk13_quote)
+    assert c13_matched is True
+    assert "<strong" in c13_html
+    assert "Exploitation of zero-day vulnerabilities has not been observed to date." in c13_html
+    plain_c13 = _html.unescape(_re.sub(r"<[^>]+>", "", c13_html))
+    assert len(plain_c13) >= 500
+
     mock_llm = MockCTILLMClient()
     grounded_bundle = run_grounded(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
     baseline_bundle = run_baseline(actor="Volt Typhoon", input_dir=config.SYNTHETIC_FIXTURES_DIR, llm=mock_llm)
@@ -165,6 +197,7 @@ def test_comparison_table_wraps_and_bolds_quote_inside_paragraph(
         assert "table-layout:fixed" in table_html
         assert "white-space:normal" in table_html
         assert "overflow-wrap:break-word" in table_html
+        assert "font-size:0.82rem" in table_html
         assert "<strong" in table_html
         assert "__chunk_" not in table_html
         assert "authoring_agency_confirmed" not in table_html

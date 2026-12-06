@@ -787,7 +787,7 @@ with tab_walkthrough:
                 )
                 if q_found:
                     raw_disp = highlighted
-            raw_disp_safe = raw_disp.replace("\r\n", "\n").replace("\n", "<br/>")
+            raw_disp_safe = re.sub(r"\n{2,}", "\n", raw_disp.replace("\r\n", "\n")).replace("\n", "<br/>")
             stage0_body = (
                 f"<div style='font-size:0.92rem; color:#334155; margin-bottom:10px;'>"
                 f"<strong>Document:</strong> <code>{html.escape(traced_chunk.doc_id)}</code> &bull; "
@@ -797,7 +797,9 @@ with tab_walkthrough:
                 f"<div style='background:#ffffff; border-left:4px solid #0369a1; border-radius:8px; "
                 f"padding:12px 16px; margin-bottom:12px; font-size:1.02rem; color:#0f172a;'>"
                 f"<strong>2-Sentence Context Note:</strong> {html.escape(_clean_text(traced_chunk.situating_header))}</div>"
-                f"<div style='{inner_card_style} max-height:220px; overflow-y:auto;'>{raw_disp_safe}</div>"
+                f"<div style='background:#ffffff; border:1px solid #cbd5e1; border-radius:10px; "
+                f"padding:12px 16px; margin-top:10px; font-size:0.82rem; line-height:1.45; "
+                f"color:#334155; max-height:240px; overflow-y:auto;'>{raw_disp_safe}</div>"
             )
             _render_stage_section_card(
                 badge="Stage 0",
@@ -838,7 +840,7 @@ with tab_walkthrough:
                         f"<span style='{pill_style}'>Hedging: {html.escape(claim.source_hedging)}</span>"
                         f"<span style='{pill_style}'>MITRE: {html.escape(mitre_str)}</span>"
                         f"</div>"
-                        f"<div style='color:#334155; font-size:0.96rem;'>"
+                        f"<div style='color:#334155; font-size:0.82rem; line-height:1.45;'>"
                         f"<em>Verbatim Receipt:</em> &ldquo;{html.escape(_clean_text(claim.primary_quote))}&rdquo;</div>"
                         f"</div>"
                     )
@@ -904,7 +906,7 @@ with tab_walkthrough:
             for claim in traced_claims[:3]:
                 receipts = claim.all_receipts()
                 rec_items = "".join(
-                    f"<li style='margin-top:6px; color:#334155; font-size:0.95rem;'>"
+                    f"<li style='margin-top:6px; color:#334155; font-size:0.82rem; line-height:1.45;'>"
                     f"<strong>[{html.escape(r.doc_id)}, {html.escape(r.chunk_id)} | {html.escape(r.source_attribution)}]</strong> "
                     f"&ldquo;{html.escape(_clean_text(r.verbatim_quote))}&rdquo;</li>"
                     for r in receipts
@@ -1082,10 +1084,11 @@ with tab_walkthrough:
                         )
                         if q_found:
                             raw_disp = highlighted
+                    raw_disp_safe = re.sub(r"\n{2,}", "\n", raw_disp.replace("\r\n", "\n")).replace("\n", "<br/>")
                     st.markdown(
                         f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; "
-                        f"padding:10px 12px; font-size:0.92rem; line-height:1.55; max-height:320px; overflow-y:auto;'>"
-                        f"{raw_disp}</div>",
+                        f"padding:10px 12px; font-size:0.82rem; line-height:1.45; color:#334155; max-height:280px; overflow-y:auto;'>"
+                        f"{raw_disp_safe}</div>",
                         unsafe_allow_html=True,
                     )
 
@@ -1528,7 +1531,7 @@ with tab_inspector:
                                     )
                                     st.markdown(
                                         f"<div style='background:#f8fafc; border-left:3px solid #0f4c81; "
-                                        f"padding:10px 12px; border-radius:4px; font-size:0.9rem; margin-bottom:8px;'>"
+                                        f"padding:10px 12px; border-radius:4px; font-size:0.82rem; line-height:1.45; margin-bottom:8px;'>"
                                         f"<strong>Source Excerpt ({html.escape(r_chunk.doc_id)} / {html.escape(r_chunk.chunk_id)}):</strong><br/>"
                                         f"{highlighted_html}</div>",
                                         unsafe_allow_html=True,

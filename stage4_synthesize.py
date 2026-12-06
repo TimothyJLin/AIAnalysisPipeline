@@ -265,7 +265,7 @@ def format_paragraph_with_bold_quote(
     candidate_para = ""
     for i, line in enumerate(lines):
         matched_line = bool(pattern and re.search(pattern, line, flags=re.IGNORECASE))
-        if not matched_line and len(quote_clean) >= 8:
+        if not matched_line and len(quote_clean) >= 8 and len(line) >= int(len(quote_clean) * 0.85):
             matched_line = fuzz.partial_ratio(quote_clean.lower(), line.lower()) >= 88.0
         if not matched_line and len(quote_clean) < 8 and quote_clean:
             matched_line = quote_clean.lower() in line.lower()
@@ -378,15 +378,18 @@ def build_comparison_table_html(
             f"<div style='width:{pct}%; height:100%; background:{bar_color};'></div>"
             f"</div>"
         )
-        td_style = (
+        td_base_style = (
             "vertical-align:top; padding:14px 16px; border-bottom:1px solid #e2e8f0; "
             "white-space:normal; overflow-wrap:break-word; word-break:break-word;"
         )
+        td_claim_style = f"{td_base_style} font-size:0.98rem; line-height:1.55; font-weight:500; color:#0f172a;"
+        td_source_style = f"{td_base_style} font-size:0.82rem; line-height:1.45; color:#334155;"
+        td_prob_style = f"{td_base_style} font-size:0.95rem; line-height:1.5;"
         rows_html.append(
             f"<tr>"
-            f"<td style='{td_style}'>{claim_clean}</td>"
-            f"<td style='{td_style}'>{source_cell_html}</td>"
-            f"<td style='{td_style}'>{prob_cell_html}</td>"
+            f"<td style='{td_claim_style}'>{claim_clean}</td>"
+            f"<td style='{td_source_style}'>{source_cell_html}</td>"
+            f"<td style='{td_prob_style}'>{prob_cell_html}</td>"
             f"</tr>"
         )
 
